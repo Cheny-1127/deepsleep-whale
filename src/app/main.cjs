@@ -145,7 +145,12 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
   }
 
   function executionSnapshot(tasks=activity.snapshot()) {
-    const reminderItems=(modules.enabled('planner')?planner?.summary().active||[]:[]).map(item=>({...item,kind:'reminder'}));
+    // 需要确认是否覆盖 Obsidian 手改的报告并入桌宠“提醒”，在气泡里直接选择覆盖或保留。
+    const reportConflicts=(modules.enabled('reports')?reports?.summary().archiveConflicts||[]:[]).map(item=>{
+      const [start,end]=item.key.split('..'),name=item.variant==='ai'?'AI 周报':'周报';
+      return {kind:'report-conflict',id:item.id,foreign:item.foreign,title:item.kind==='daily'?`${item.key.slice(5)} 日报`:end?`${start.slice(5)}～${end.slice(5)} ${name}`:`${start.slice(5)} 起${name}`};
+    });
+    const reminderItems=[...(modules.enabled('planner')?planner?.summary().active||[]:[]).map(item=>({...item,kind:'reminder'})),...reportConflicts];
     const items=tasks.sessions.filter(item=>['thinking','working'].includes(item.state));
     const pendingItems=tasks.sessions.filter(item=>item.state==='approval')
       .sort((a,b)=>(a.approvalSince??a.time)-(b.approvalSince??b.time));
@@ -283,6 +288,11 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
     }
     else if (action === 'read-notice' && typeof value === 'string') { activity.markRead(value);saveReminders(); }
     else if (action === 'panel') showPanel();
+    else if (action === 'resolve-report-conflict') {
+      // 桌宠提醒里确认是否覆盖 Obsidian 手改；覆盖前原文件由工作报告备份。
+      if(!modules.enabled('reports')||!reports)throw Error('工作报告已关闭，请先开启');
+      await reports.action('resolve-archive-conflict',value);
+    }
     else if (action === 'toggle-pet') windows.isPetVisible()?windows.hidePet():windows.showPet();
     else if (action === 'show-pet') windows.showPet();
     else if (action === 'hide-pet') windows.hidePet();

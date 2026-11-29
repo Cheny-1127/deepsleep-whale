@@ -86,6 +86,7 @@ button,input{-webkit-app-region:no-drag}.studio{display:flex;background:var(--ui
 .completion-reminder-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .completion-reminder-clock{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;margin-left:auto;white-space:nowrap;font-variant-numeric:tabular-nums}
 .completion-reminder-clock svg{display:block;flex-shrink:0}
+.report-conflict-row{display:flex;align-items:center;gap:2px}.report-conflict-name{flex:1;min-width:0;text-align:left;padding:5px 4px 5px 9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#506b93;font-size:11px;line-height:17px}.report-conflict-row .report-conflict-action{width:auto;flex-shrink:0;padding:5px 7px;color:var(--row-ink,#24487d);font-weight:600}
 
 .floating.single-completion .speech-stack{height:156px}
 

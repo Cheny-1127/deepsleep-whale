@@ -29,7 +29,11 @@ test('manual reports continue after the last covered date through the writing da
   assert.equal(fs.readFileSync(file,'utf8'),original,'不修改上一份手工周报');
   fs.appendFileSync(archived.path,'\n外部注释保留\n');await restarted.action('archive-week',period);assert.match(fs.readFileSync(archived.path,'utf8'),/外部注释保留/);
   fs.writeFileSync(archived.path,fs.readFileSync(archived.path,'utf8').replace('人工补充','Obsidian 人工改稿'));
-  await assert.rejects(restarted.action('archive-week',period),/手动修改/);
+  // 手动点归档遇到 Obsidian 手改时先返回待确认，确认后才写入当前周报，被替换的内容整份备份。
+  assert.equal((await restarted.action('archive-week',period)).conflict,true);assert.match(fs.readFileSync(archived.path,'utf8'),/Obsidian 人工改稿/);
+  const replaced=await restarted.action('archive-week',{...period,confirmOverwrite:true});
+  assert.match(fs.readFileSync(archived.path,'utf8'),/人工补充/);assert.match(fs.readFileSync(archived.path,'utf8'),/外部注释保留/);
+  assert.equal(path.dirname(replaced.backupPath),path.join(path.dirname(archived.path),'归档备份'));assert.match(fs.readFileSync(replaced.backupPath,'utf8'),/Obsidian 人工改稿/);
 });
 test('first continuous report starts at the earliest included work, and reading without work does not invent a week',async t=>{
   const f=fixture(t),reports=f.create();

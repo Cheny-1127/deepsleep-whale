@@ -38,6 +38,20 @@ export function createReminderView({render,action,floating}) {
       if(failure){$('completion-error').textContent=failure;$('completion-error').hidden=false;}
     }
   }
+  // 自动归档发现要覆盖 Obsidian 手改时在提醒里确认；覆盖前原文件由主进程备份，失败保留提醒以便重试。
+  const resolvingConflicts=new Set();
+  async function resolveConflict(item,choice) {
+    if(resolvingConflicts.has(item.id))return;
+    resolvingConflicts.add(item.id);if(lastData)renderReminders(lastData);
+    let failure='';
+    try {
+      render(await window.whale.action('resolve-report-conflict',{id:item.id,choice}));
+    }catch(error){failure=String(error.message||'').replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'')||'没处理成功，再试一次？';}
+    finally {
+      resolvingConflicts.delete(item.id);if(lastData)renderReminders(lastData);
+      if(failure){$('completion-error').textContent=failure;$('completion-error').hidden=false;}
+    }
+  }
   // 小屋和桌宠共用跳转反馈，失败时保留提醒，并恢复按钮以便重试。
   async function openReminder(value,button){
     const error=$(floating?'completion-error':'reminder-error');error.hidden=true;button.disabled=true;
@@ -48,7 +62,7 @@ export function createReminderView({render,action,floating}) {
     finally{button.disabled=false;}
   }
   function renderCompletionRows(notices,isBusy=false) {
-    const key=JSON.stringify([isBusy,notices,[...runningReminders]]);
+    const key=JSON.stringify([isBusy,notices,[...runningReminders],[...resolvingConflicts]]);
     if(key===reminderKey)return;
     reminderKey=key;
     $('completion-error').hidden=true;
@@ -57,6 +71,15 @@ export function createReminderView({render,action,floating}) {
     rows.replaceChildren(...notices.map(item=>{
       const wrapper=document.createElement('div');wrapper.setAttribute('role','listitem');
       const button=document.createElement('button');button.className='completion-row';
+      if(item.kind==='report-conflict') {
+        wrapper.className='completion-reminder-row report-conflict-row';
+        const name=document.createElement('span');name.className='report-conflict-name';name.textContent=`${item.title} · ${item.foreign?'同名文件':'已手改'}`;
+        name.title=`${item.title}${item.foreign?'在 Obsidian 中已有你自己建的同名文件':'在 Obsidian 中被手动改过'}，之后你又在鲸鱼娘里修改了。覆盖前原文件会备份到同目录的“归档备份”；保留则不写入。`;
+        const busy=resolvingConflicts.has(item.id);
+        const choice=(label,value,title)=>{const node=document.createElement('button');node.type='button';node.className='completion-row report-conflict-action';node.textContent=label;node.title=title;node.disabled=busy;node.dataset.noticeId=`report-conflict:${item.id}:${value}`;node.addEventListener('click',()=>void resolveConflict(item,value));return node;};
+        wrapper.append(name,choice('覆盖','overwrite','备份 Obsidian 原文件后写入鲸鱼娘的内容'),choice('保留','keep','保留 Obsidian 中的内容，不写入'));
+        return wrapper;
+      }
       if(item.kind==='reminder') {
         wrapper.className='completion-reminder-row';wrapper.dataset.reminderId=item.id;wrapper.dataset.state=item.state;
         button.classList.add('completion-reminder-title');button.dataset.noticeId=`reminder:${item.id}:${item.token}`;button.title=item.title;

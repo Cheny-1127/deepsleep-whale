@@ -311,6 +311,51 @@ test('automatic previous-week reports and day archives preserve handwritten draf
   reports.setModuleEnabled(false);await assert.rejects(reports.action('save-entry',{date:'2026-10-26',title:'关闭后不能写',status:'done'}),/已关闭/);await reports.runScheduled();
 });
 
+test('automatic archive conflicts keep newer Obsidian edits, ask before overwriting, and never stop later dates',async t=>{
+  const f=fixture(t),vault=path.join(f.dir,'vault');fs.mkdirSync(vault);let time=NOW;const reports=f.create({now:()=>time});
+  const daily=date=>path.join(vault,'日报',date+'.md'),read=file=>fs.readFileSync(file,'utf8'),touch=(file,at)=>fs.utimesSync(file,at/1000,at/1000);
+  const backups=()=>{const folder=path.join(vault,'日报/归档备份');return fs.existsSync(folder)?fs.readdirSync(folder).map(name=>read(path.join(folder,name))):[];};
+  await reports.action('save-entry',{date:'2026-10-23',title:'上周交付',status:'done'});
+  await reports.action('settings',{archiveDir:vault,autoWeekly:true,autoArchive:true});await reports.runScheduled();
+  const weekly=path.join(vault,'周报/2026-10-19.md');
+  // 本应用先改、Obsidian 后改：保留 Obsidian 手改，后面的日期照常归档。
+  time=NOW+10*60000;await reports.action('save-entry',{date:'2026-10-23',title:'第二项',status:'done'});await reports.action('save-entry',{date:'2026-10-24',title:'周六补充',status:'done'});
+  fs.writeFileSync(daily('2026-10-23'),read(daily('2026-10-23')).replace('上周交付','Obsidian 改写'));touch(daily('2026-10-23'),NOW+20*60000);
+  fs.writeFileSync(weekly,read(weekly).replace('上周交付','Obsidian 周报改写'));touch(weekly,NOW+20*60000);
+  await reports.runScheduled();
+  assert.match(read(daily('2026-10-23')),/Obsidian 改写/);assert.doesNotMatch(read(daily('2026-10-23')),/第二项/);
+  assert.match(read(daily('2026-10-24')),/周六补充/,'冲突的日期不阻塞其他日期');
+  assert.match(read(weekly),/Obsidian 周报改写/,'自动重新生成的周报不覆盖 Obsidian 手改');
+  assert.deepEqual(JSON.parse(read(path.join(f.dir,'work-reports.json'))).dirtyDates,[]);assert.equal(reports.snapshot().error,'');assert.deepEqual(backups(),[]);
+  await reports.runScheduled();assert.match(read(daily('2026-10-23')),/Obsidian 改写/,'没有新的修改时不再处理');
+  // 之后在本应用中修改：需要覆盖 Obsidian 手改，先提示等待确认，不写入，也不阻塞其他日期。
+  time=NOW+2*3600000;await reports.action('save-entry',{date:'2026-10-23',title:'第三项',status:'done'});await reports.action('save-entry',{date:'2026-10-24',title:'周六复盘',status:'done'});await reports.runScheduled();
+  assert.match(read(daily('2026-10-23')),/Obsidian 改写/);assert.doesNotMatch(read(daily('2026-10-23')),/第三项/);assert.match(read(daily('2026-10-24')),/周六复盘/);
+  let [conflict]=reports.snapshot().archiveConflicts;assert.deepEqual([conflict.kind,conflict.key,conflict.foreign],['daily','2026-10-23',false]);
+  await reports.runScheduled();assert.equal(reports.snapshot().archiveConflicts.length,1,'同一份待确认的报告只保留一条提醒');
+  // 确认覆盖：写入本应用内容，Obsidian 原文件整份备份。
+  const overwritten=await reports.action('resolve-archive-conflict',{id:conflict.id,choice:'overwrite'});
+  assert.match(read(daily('2026-10-23')),/上周交付/);assert.match(read(daily('2026-10-23')),/第三项/);assert.equal(reports.snapshot().archiveConflicts.length,0);
+  assert.equal(backups().length,1);assert.match(backups()[0],/Obsidian 改写/);assert.equal(path.dirname(overwritten.backupPath),fs.realpathSync(path.join(vault,'日报/归档备份')));
+  // 同名的非归档文件同样按修改时间裁决；选择保留时不改动文件，之后没有新修改不再提示。
+  fs.writeFileSync(daily('2026-10-25'),'# 手写日报\n');touch(daily('2026-10-25'),NOW+3*3600000);
+  time=NOW+2.5*3600000;await reports.action('save-entry',{date:'2026-10-25',title:'周日加班',status:'done'});
+  time=NOW+2.6*3600000;await reports.runScheduled();assert.equal(read(daily('2026-10-25')),'# 手写日报\n');assert.equal(reports.snapshot().archiveConflicts.length,0);
+  time=NOW+4*3600000;await reports.action('save-entry',{date:'2026-10-25',title:'周日复盘',status:'done'});await reports.runScheduled();
+  assert.equal(read(daily('2026-10-25')),'# 手写日报\n');[conflict]=reports.snapshot().archiveConflicts;assert.equal(conflict.foreign,true);
+  await reports.action('resolve-archive-conflict',{id:conflict.id,choice:'keep'});
+  assert.equal(read(daily('2026-10-25')),'# 手写日报\n');assert.equal(reports.snapshot().archiveConflicts.length,0);
+  await reports.runScheduled();assert.equal(read(daily('2026-10-25')),'# 手写日报\n');assert.equal(reports.snapshot().archiveConflicts.length,0);
+  // 手动点归档遇到冲突时返回待确认，确认后才覆盖。
+  const asked=await reports.action('archive-day',{date:'2026-10-25'});assert.equal(asked.conflict,true);assert.equal(read(daily('2026-10-25')),'# 手写日报\n');
+  await reports.action('archive-day',{date:'2026-10-25',confirmOverwrite:true});assert.match(read(daily('2026-10-25')),/周日复盘/);
+  assert.ok(backups().some(content=>content==='# 手写日报\n'));
+  // 待确认记录随重启保留。
+  fs.writeFileSync(daily('2026-10-24'),read(daily('2026-10-24')).replace('周六补充','Obsidian 周六'));touch(daily('2026-10-24'),NOW+4.5*3600000);
+  time=NOW+5*3600000;await reports.action('save-entry',{date:'2026-10-24',title:'周六收尾',status:'done'});await reports.runScheduled();
+  reports.close();assert.equal(f.create({now:()=>time}).snapshot().archiveConflicts[0].key,'2026-10-24');
+});
+
 test('templates reject unknown placeholders and Shanghai week boundaries cross months correctly',async t=>{
   const f=fixture(t),reports=f.create();await assert.rejects(reports.action('settings',{weeklyTemplate:'{{unknown}}'}),/占位符/);
   await reports.action('settings',{weeklyTemplate:'{{week_start}}|{{week_end}}|{{count}}\n{{summary}}'});
