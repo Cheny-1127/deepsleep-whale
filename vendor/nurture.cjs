@@ -47,6 +47,10 @@ function load() {
     const raw = fs.readFileSync(savePath, 'utf8');
     state = Object.assign({}, DEFAULTS, JSON.parse(raw));
   } catch (e) {
+    // 文件存在却读不出（如写入被打断）时先改名保留，不能用默认值直接覆盖原数据。
+    if (e && e.code !== 'ENOENT') {
+      try { fs.renameSync(savePath, `${savePath}.broken-${Date.now()}`); } catch (_) { /* 保留失败时下方保存仍走原子替换 */ }
+    }
     state = Object.assign({}, DEFAULTS, { createdAt: Date.now(), lastInteractionAt: Date.now() });
     save();
   }
@@ -55,10 +59,16 @@ function load() {
 
 function save() {
   if (!savePath || !state) return;
+  const temp = savePath + '.tmp';
   try {
     fs.mkdirSync(path.dirname(savePath), { recursive: true });
-    fs.writeFileSync(savePath, JSON.stringify(state, null, 2), 'utf8');
-  } catch (e) { /* 保存失败不致命 */ }
+    // 先写完整临时文件再整体替换，中途崩溃或断电时原文件保持上一次的完整内容。
+    fs.writeFileSync(temp, JSON.stringify(state, null, 2), 'utf8');
+    fs.renameSync(temp, savePath);
+  } catch (e) {
+    try { fs.unlinkSync(temp); } catch (_) { /* 临时文件可能尚未创建 */ }
+    /* 保存失败不致命 */
+  }
 }
 
 /** 当前成长阶段 */

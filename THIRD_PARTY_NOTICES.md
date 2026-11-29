@@ -9,7 +9,7 @@
 - Copyright (c) 2026 deepseek-maid-whale-desktop-pet contributors
 - MIT，全文见 `licenses/rice-loving-whale-MIT.txt`。
 - `assets/rice/*.gif` 和 `assets/icon.png` 来自上游 `electron/assets/`，未修改。
-- `vendor/nurture.cjs` 来自上游 `electron/nurture.js`，只改文件扩展名。
+- `vendor/nurture.cjs` 来自上游 `electron/nurture.js`，改了文件扩展名；保存改为先写临时文件再整体替换，读取失败时把原文件改名保留，不再用默认值覆盖。养成数值规则未修改。
 - `assets/rice-rendered/*.webp` 是上述 GIF 的处理副本：保留原始透明度，移除孤立的细边框残留，按固定人物比例和锚点映射到 300×300 透明画布；保留全部动画帧和每帧时长。站立互动共用倍率，其他姿势单独校准。处理脚本为 `scripts/assets/prepare-rice.py`，继续保留 MIT 署名。
 - `src/domain/behavior.cjs` 的互动时序、随机表情和吃饭停留时间参考原版 `electron/renderer.js`，并增加多聊天任务恢复与逐步入睡。
 - 本项目复用养成模块，独立实现 Mac 窗口、动画播放器与 Codex 事件桥；未移植 DSH 聊天、密钥管理、计费或整个控制面板。
