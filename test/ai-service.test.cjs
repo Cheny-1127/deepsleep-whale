@@ -19,7 +19,10 @@ test('encrypted shared settings survive restart without exposing the API key',t=
 test('unavailable encryption, corrupt input and failed writes retain the old configuration',t=>{
  const {dir,store,service,safeStorage}=setup(t);service.save(config);const file=path.join(dir,'ai-config.enc'),old=fs.readFileSync(file);
  safeStorage.isEncryptionAvailable=()=>false;assert.throws(()=>service.save({...config,model:'changed'}),/安全存储/);assert.deepEqual(fs.readFileSync(file),old);assert.equal(service.snapshot().model,config.model);
- safeStorage.isEncryptionAvailable=()=>true;fs.mkdirSync(file+'.tmp');assert.throws(()=>service.save({...config,model:'changed'}),/保存失败/);assert.equal(service.snapshot().model,config.model);assert.deepEqual(fs.readFileSync(file),old);fs.rmdirSync(file+'.tmp');
+ safeStorage.isEncryptionAvailable=()=>true;const encrypt=safeStorage.encryptString;safeStorage.encryptString=()=>{throw Error('write failed');};assert.throws(()=>service.save({...config,model:'changed'}),/保存失败/);assert.equal(service.snapshot().model,config.model);assert.deepEqual(fs.readFileSync(file),old);safeStorage.encryptString=encrypt;
+ // 上次保存中途崩溃留下的旧临时文件不能让之后的保存永久失败，成功保存后顺带清理。
+ fs.writeFileSync(file+'.tmp','partial');service.save({...config,model:'after-crash'});assert.equal(service.snapshot().model,'after-crash');assert.equal(fs.existsSync(file+'.tmp'),false);
+ assert.deepEqual(fs.readdirSync(dir).filter(name=>name.startsWith('ai-config.enc')),['ai-config.enc'],'不留下临时文件');service.save(config);
  fs.writeFileSync(file,'broken');const corrupted=createAiService({store});t.after(()=>corrupted.close());assert.match(corrupted.snapshot().error,/解密|损坏/);assert.throws(()=>corrupted.save(config),/清除/);assert.equal(fs.readFileSync(file,'utf8'),'broken');corrupted.clear();assert.equal(corrupted.snapshot().error,'');
 });
 test('validation prevents invalid URLs, credentials in URLs, control characters and endpoint confusion',t=>{
