@@ -11,12 +11,15 @@ const entry=(date,title=date)=>({source:'git',sourceKey:'git:fixture:'+date,titl
 
 test('manual collection passes only the selected Shanghai day to every source and records that scope',async t=>{
   const calls=[],collector=kind=>async(source,options)=>{calls.push({kind,options});return [];};
-  const {reports,dir}=fixture(t,{gitCollector:collector('git'),gitlabCollector:collector('gitlab'),jenkinsCollector:collector('jenkins')});
+  const {reports,dir}=fixture(t,{gitCollector:collector('git'),gitlabCollector:collector('gitlab')});
+  // 旧配置里的 jenkinsJobs 不再保存，也不会产生采集来源。
   await reports.action('settings',{repositories:[{path:dir,project:'测试项目',authors:'cy@example.test'}],gitlabProjects:[{host:'https://gitlab.example.test',projectId:7,project:'business/pay'}],gitlabAuthors:'cy@example.test',jenkinsJobs:[{job:'prod/pay',project:'business/pay',userIds:'cy',environment:'prod'}]});
+  assert.equal(Object.hasOwn(reports.snapshot().settings,'jenkinsJobs'),false);
   await reports.action('collect',{date:'2026-10-27'});
-  assert.deepEqual(calls.map(call=>call.kind),['git','gitlab','jenkins']);
+  assert.deepEqual(calls.map(call=>call.kind),['git','gitlab']);
   for(const {options} of calls){assert.equal(options.since,Date.parse('2026-10-27T00:00:00+08:00'));assert.equal(options.until,Date.parse('2026-10-27T23:59:59.999+08:00'));}
-  for(const source of reports.snapshot().sources){assert.equal(source.date,'2026-10-27');assert.equal(source.since,calls[0].options.since);assert.equal(source.until,calls[0].options.until);}
+  const sources=reports.snapshot().sources;assert.deepEqual(sources.map(source=>source.key.split(':')[0]),['git','gitlab']);
+  for(const source of sources){assert.equal(source.date,'2026-10-27');assert.equal(source.since,calls[0].options.since);assert.equal(source.until,calls[0].options.until);}
 });
 
 test('updating one day preserves other days and manual edits even when a collector returns tracked historical entries',async t=>{
@@ -55,32 +58,10 @@ test('automatic collection retains the configured lookback independently of the 
   await reports.action('collect',{date:'2026-10-27'});assert.equal(calls[1].since,Date.parse('2026-10-27T00:00:00+08:00'));
 });
 
-test('a day refresh retires only that day releases and keeps failed-source data',async t=>{
-  const host='https://jenkins.example.test',job='prod/pay',project='business/pay';let items=[],failure=false;
-  const {reports}=fixture(t,{readEnvironment:()=>({jenkinsUrl:host}),jenkinsCollector:async()=>{if(failure)throw Object.assign(Error('来源读取失败'),{reportSafe:true});return items;}});
-  await reports.action('settings',{jenkinsJobs:[{job,project,userIds:'cy',environment:'prod'}]});
-  const release=date=>({source:'jenkins',sourceKey:'jenkins:'+host+'/job/prod/job/pay/:'+Number(date.slice(-2)),title:date,date,project,status:'done',sourceMeta:{buildNumber:Number(date.slice(-2)),completedAt:at(date)}});
-  for(const date of ['2026-10-26','2026-10-27']){items=[release(date)];await reports.action('collect',{date});}
-  const previous=reports.snapshot({date:'2026-10-26'}).entries;assert.equal(previous[0].sourceActive,true);
-  items=[];failure=true;await reports.action('collect',{date:'2026-10-27'});assert.notEqual(reports.snapshot({date:'2026-10-27'}).entries[0].sourceActive,false);
-  failure=false;await reports.action('collect',{date:'2026-10-27'});assert.equal(reports.snapshot({date:'2026-10-27'}).entries[0].sourceActive,false);assert.deepEqual(reports.snapshot({date:'2026-10-26'}).entries,previous);
-});
-
 test('concurrent requests for different dates never reuse the other day collection result',async t=>{
   let finish,calls=0;const {reports,dir}=fixture(t,{gitCollector:async()=>{calls++;return new Promise(resolve=>{finish=resolve;});}});
   await reports.action('settings',{repositories:[{path:dir,project:'测试项目',authors:'cy@example.test'}]});
   const first=reports.action('collect',{date:'2026-10-27'});await new Promise(setImmediate);
   const same=reports.action('collect',{date:'2026-10-27'}),different=assert.rejects(reports.action('collect',{date:'2026-10-26'}),/正在采集其他/);
   finish([]);await Promise.all([first,same,different]);assert.equal(calls,1);
-});
-
-test('repository aliases survive settings save and restart and remain scoped to their Jenkins source',async t=>{
-  const {reports,dir}=fixture(t);
-  const job={job:'prod/service-eks',project:'ossv/serve',environment:'prod',target:'EKS',userIds:'cy',repositoryAliases:'ossv/service, ossv/old-service'};
-  await reports.action('settings',{jenkinsJobs:[job,{job:'prod/pay',project:'ossv/pay',environment:'prod',userIds:'cy'}]});
-  assert.equal(reports.snapshot().settings.jenkinsJobs[0].repositoryAliases,'ossv/service,ossv/old-service');
-  const reopened=createWorkReports({dataDir:dir,readEnvironment:()=>({})});t.after(()=>reopened.close());
-  assert.equal(reopened.snapshot().settings.jenkinsJobs[0].repositoryAliases,'ossv/service,ossv/old-service');
-  assert.equal(reopened.snapshot().settings.jenkinsJobs[1].repositoryAliases,undefined);
-  await assert.rejects(reports.action('settings',{jenkinsJobs:[{...job,repositoryAliases:'https://gitlab.test/ossv/service'}]}),/历史仓库路径/);
 });

@@ -25,7 +25,7 @@ function taskSignals(item,sources){
   const verified=new Set((item.sourceBranches||[item.mr?.sourceBranch]).filter(featureBranch));
   const fallback=new Set(),descriptions=new Set(),mrUrls=new Set([item.mr?.url,...(item.featureKeys||[]).filter(key=>key.startsWith('mr:')).map(key=>key.slice(3))].filter(Boolean));
   if(!verified.size)for(const id of item.entryIds){
-    const entry=sources.get(id);if(!entry||!['git','gitlab','jenkins'].includes(entry.source))continue;
+    const entry=sources.get(id);if(!entry||!['git','gitlab'].includes(entry.source))continue;
     const meta=entry.sourceMeta||{},mrs=meta.mergeRequests||[];
     if(mrs.length){
       const relevant=mrs.filter(mr=>!mrUrls.size||mrUrls.has(mr.url));

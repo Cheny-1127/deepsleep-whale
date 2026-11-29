@@ -181,6 +181,8 @@ if(process.env.WHALE_REPORT_GITLAB_ONLY==='1'){
 }
 require(${JSON.stringify(path.join(root,'src/main.cjs'))});`);
 let app,panel,pet;const errors=[];
+// 阅读预览与源码共用一个切换按钮：只在当前模式不同时点击，避免重复点击切回原视图。
+const viewMode=async(id,mode)=>{const button=panel.locator('#'+id);if(await button.getAttribute('data-mode')!==mode)await button.click();assert.equal(await button.getAttribute('data-mode'),mode);};
 async function launch(){
   app=await electron.launch({executablePath:require('electron'),args:[bootstrap],env:{...process.env,WHALE_TEST_WINDOWS:process.env.WHALE_TEST_WINDOWS||'hidden',WHALE_DATA_DIR:dir,CODEX_HOME:dir,WHALE_CURSOR_HOME:dir,WHALE_QUOTA_API_KEY:'',WHALE_QUOTA_BASE_URL:'https://quota.example.test',WHALE_QUOTA_TOKEN_FILE:path.join(dir,'missing')}});
   app.on('window',page=>page.on('pageerror',error=>errors.push(error.message)));await app.firstWindow();
@@ -224,13 +226,13 @@ async function policy(){const state=await app.evaluate(({BrowserWindow})=>({mode
     assert.match(request.baseReport,/（发布情况未核实）/);assert.doesNotMatch(request.baseReport,/（待发布）/);
     assert.equal((await app.evaluate(()=>global.reportAiRequests)).length,1);
     await panel.locator('#report-week-base-tab').click();assert.equal(await panel.locator('#report-week-content').inputValue(),basic);
-    await panel.locator('#report-week-base-tab').press('ArrowRight');await panel.locator('#report-week-source-tab').click();
+    await panel.locator('#report-week-base-tab').press('ArrowRight');await viewMode('report-week-view-toggle','source');
     const aiContent=await panel.locator('#report-week-content').inputValue();await panel.locator('#report-week-content').fill(aiContent+'\n本人补充的周报说明。');
     await panel.locator('#report-week-base-tab').click();await panel.waitForFunction(()=>document.querySelector('.ui-confirm-dialog[open]'));
     await panel.locator('.ui-confirm-dialog .outline').click();assert.match(await panel.locator('#report-week-content').inputValue(),/本人补充/);
     await panel.locator('#report-save-week').click();await panel.waitForFunction(()=>document.getElementById('report-feedback').textContent.includes('草稿已保存'));
     await panel.locator('#report-week-base-tab').click();assert.equal(await panel.locator('#report-week-content').inputValue(),basic);
-    await panel.locator('#report-week-source-tab').click();await panel.locator('#report-week-content').fill(basic+'\n人工核对后的基础事实。');
+    await viewMode('report-week-view-toggle','source');await panel.locator('#report-week-content').fill(basic+'\n人工核对后的基础事实。');
     await panel.locator('#report-generate-ai').click();await panel.waitForFunction(()=>document.querySelector('.ui-confirm-dialog[open]'));await panel.locator('.ui-confirm-dialog .primary').click();
     await panel.waitForFunction(()=>document.querySelector('#report-week-ai-tab').getAttribute('aria-selected')==='true');
     const inputs=await app.evaluate(()=>global.reportAiRequests);assert.equal(inputs.length,2);assert.match(JSON.parse(inputs[1].prompt).baseReport,/人工核对后的基础事实/);
@@ -267,6 +269,8 @@ async function policy(){const state=await app.evaluate(({BrowserWindow})=>({mode
     const originalFile=path.join(vault,'03-报告/2026/周报/2026-10-26至2026-10-30-周报.md'),originalNote=fs.readFileSync(originalFile,'utf8');
     await panel.locator('#report-history-week').click();await panel.waitForFunction(()=>!document.getElementById('report-week-history-reader').hidden);
     await panel.locator('.report-week-history-item').filter({hasText:'应用草稿'}).filter({hasText:'2026-11-08 ～ 2026-11-09'}).click();await panel.waitForFunction(()=>document.getElementById('report-week-history-remove').hidden===false);
+    assert.deepEqual(await panel.locator('#report-week-history-versions [role="tab"]').allTextContents(),['AI 周报草稿','应用草稿'],'同一周期的草稿合并为一条并用页签切换');
+    await panel.locator('#report-week-history-versions [role="tab"]',{hasText:'应用草稿'}).click();await panel.waitForFunction(()=>document.querySelector('#report-week-history-preview h1')?.textContent==='测试周报'&&document.querySelector('#report-week-history-versions [aria-selected="true"]')?.textContent==='应用草稿');
     const remove=panel.locator('#report-week-history-remove'),confirm=async()=>{await remove.click();await panel.waitForFunction(()=>document.querySelector('.ui-confirm-dialog[open]'));};
     await confirm();assert.match(await panel.locator('.ui-confirm-dialog').innerText(),/基础周报及 AI 周报/);await panel.locator('.ui-confirm-dialog .outline').click();assert.equal(ledger(),before);
     for(const width of [1060,760]){
@@ -281,7 +285,7 @@ async function policy(){const state=await app.evaluate(({BrowserWindow})=>({mode
     await panel.locator('.report-week-history-item').filter({hasText:'上周手工周报'}).click();await panel.waitForFunction(()=>document.getElementById('report-week-history-title').textContent==='2026-10-26 ～ 2026-10-30');assert.equal(await remove.isVisible(),false);
     await panel.locator('#report-week-history-close').click();await panel.locator('#report-generate').click();await panel.waitForFunction(()=>document.getElementById('report-week-content').value.includes('今天完成的工作'));
     assert.match(await panel.locator('#report-week-content').inputValue(),/这次需要重新汇总/);assert.doesNotMatch(await panel.locator('#report-week-content').inputValue(),/上次已汇总/);
-    await panel.locator('#report-week-source-tab').click();await panel.locator('#report-week-content').fill('# 当前未保存的修改');
+    await viewMode('report-week-view-toggle','source');await panel.locator('#report-week-content').fill('# 当前未保存的修改');
     await panel.evaluate(()=>window.whale.reports('save-week',{start:'2026-11-10',end:'2026-11-11',content:'# 另一份测试草稿'}));
     await panel.locator('#report-history-week').click();await panel.waitForFunction(()=>document.querySelectorAll('.report-week-history-item').length===5);
     await panel.locator('.report-week-history-item').filter({hasText:'另一份测试草稿'}).click();await panel.waitForFunction(()=>document.getElementById('report-week-history-title').textContent==='2026-11-10 ～ 2026-11-11');await confirm();await panel.locator('.ui-confirm-dialog .primary').click();await panel.waitForFunction(()=>document.querySelectorAll('.report-week-history-item').length===4);
@@ -302,14 +306,14 @@ async function policy(){const state=await app.evaluate(({BrowserWindow})=>({mode
     await selectStart('2026-10-31');await panel.locator('#report-generate').click();await panel.waitForFunction(()=>document.getElementById('report-week-content').value.includes('今天完成的工作'));
     const generated=await source.inputValue();assert.match(generated,/周六工作/);assert.doesNotMatch(generated,/已写过的成果/);
     assert.equal(JSON.parse(ledger()).weeks['2026-11-10..2026-11-15'].content,'# 测试周报 2026-11-15');
-    await panel.locator('#report-week-source-tab').click();await source.fill(generated+'\n尚未保存的总结。');
+    await viewMode('report-week-view-toggle','source');await source.fill(generated+'\n尚未保存的总结。');
     await panel.locator('#report-history-week').click();await panel.waitForFunction(()=>!document.getElementById('report-week-history-reader').hidden);
     await panel.locator('.report-week-history-item').filter({hasText:'上周手工周报'}).click();await panel.waitForFunction(()=>document.getElementById('report-week-history-title').textContent==='2026-10-26 ～ 2026-10-30');
     await panel.locator('#report-week-history-continue').click();await panel.waitForFunction(()=>document.querySelector('.ui-confirm-dialog[open]'));await panel.locator('.ui-confirm-dialog .outline').click();
     assert.equal(await panel.locator('#report-week-history-dialog').evaluate(node=>node.open),true);assert.match(await source.inputValue(),/尚未保存/);
     const beforeContinue=ledger();await panel.locator('#report-week-history-continue').click();await panel.waitForFunction(()=>document.querySelector('.ui-confirm-dialog[open]'));await panel.locator('.ui-confirm-dialog .primary').click();
     await panel.waitForFunction(()=>!document.getElementById('report-week-history-dialog').open);assert.equal(await start.inputValue(),'2026-10-31');assert.equal(await end.inputValue(),'2026-11-15');assert.equal(ledger(),beforeContinue,'历史入口只选择范围，不自动改写周报');
-    await panel.locator('#report-week-source-tab').click();await source.fill(generated+'\n已保存的总结。');await panel.locator('#report-save-week').click();await panel.waitForFunction(()=>document.getElementById('report-feedback').textContent.includes('草稿已保存'));
+    await viewMode('report-week-view-toggle','source');await source.fill(generated+'\n已保存的总结。');await panel.locator('#report-save-week').click();await panel.waitForFunction(()=>document.getElementById('report-feedback').textContent.includes('草稿已保存'));
     await panel.locator('#report-generate').click();await panel.waitForFunction(()=>document.querySelector('.ui-confirm-dialog[open]'));await panel.locator('.ui-confirm-dialog .outline').click();assert.match(await source.inputValue(),/已保存的总结/);
     await end.fill('2026-11-14');await end.dispatchEvent('change');await panel.waitForFunction(()=>document.getElementById('report-week-status').textContent.includes('2026-11-14'));assert.equal(await start.inputValue(),'2026-10-31','修改截止日保留手选起点');
     await panel.locator('#report-week-auto-range').click();await panel.waitForFunction(()=>document.getElementById('report-week-start').value==='2026-11-10');
@@ -332,17 +336,18 @@ async function policy(){const state=await app.evaluate(({BrowserWindow})=>({mode
     await panel.locator('#report-generate').click();await panel.waitForFunction(()=>document.getElementById('report-week-content').value.includes('写报告当天工作'));
     const generated=await panel.locator('#report-week-content').inputValue();assert.match(generated,/周六工作/);assert.match(generated,/周日工作/);assert.doesNotMatch(generated,/已写过的成果/);
     assert.equal(await preview.locator('h1').innerText(),'工作周报（2026-10-31 ～ 2026-11-08）');assert.ok((await preview.locator('strong').allTextContents()).includes('周六工作'));
-    await panel.locator('#report-week-source-tab').click();assert.equal(await source.isVisible(),true);assert.equal(await source.evaluate(node=>node.readOnly),false);assert.equal(await source.inputValue(),generated);
+    await viewMode('report-week-view-toggle','source');assert.equal(await source.isVisible(),true);assert.equal(await source.evaluate(node=>node.readOnly),false);assert.equal(await source.inputValue(),generated);
     const edited=generated+'\n## 补充说明\n- **人工总结保留。**\n  - <img src=x onerror=alert(1)>\n';await source.fill(edited);
-    await panel.locator('#report-week-source-tab').press('ArrowLeft');assert.equal(await preview.isVisible(),true);assert.match(await preview.innerText(),/人工总结保留/);assert.match(await preview.locator('ul > li > ul').innerText(),/<img src=x onerror=alert\(1\)>/);assert.equal(await preview.locator('img, script, iframe').count(),0);
-    await panel.locator('#report-week-preview-tab').press('End');assert.equal(await source.inputValue(),edited);assert.equal(await source.isVisible(),true);
-    await panel.locator('#report-week-source-tab').press('Home');assert.equal(await preview.isVisible(),true);assert.equal(await panel.locator('#report-week-preview-tab').evaluate(node=>node===document.activeElement),true);
+    await viewMode('report-week-view-toggle','preview');assert.equal(await preview.isVisible(),true);assert.match(await preview.innerText(),/人工总结保留/);assert.match(await preview.locator('ul > li > ul').innerText(),/<img src=x onerror=alert\(1\)>/);assert.equal(await preview.locator('img, script, iframe').count(),0);
+    await viewMode('report-week-view-toggle','source');assert.equal(await source.inputValue(),edited);assert.equal(await source.isVisible(),true);
+    await viewMode('report-week-view-toggle','preview');assert.equal(await preview.isVisible(),true);assert.equal(await panel.locator('#report-week-view-toggle').textContent(),'查看源码');
     await panel.locator('#report-save-week').click();
     await panel.waitForFunction(()=>document.getElementById('report-week-status').textContent.includes('已手工编辑'));
     await panel.locator('#report-archive-week').click();await panel.waitForFunction(()=>document.getElementById('report-feedback').textContent.includes('周报已归档'));
     const file=path.join(vault,'周报/2026-10-31至2026-11-08-周报.md');assert.match(fs.readFileSync(file,'utf8'),/人工总结保留/);assert.equal(fs.readFileSync(oldFile,'utf8'),original);
-    await panel.locator('#report-history-week').click();await panel.waitForFunction(()=>document.querySelectorAll('.report-week-history-item').length===4);
+    await panel.locator('#report-history-week').click();await panel.waitForFunction(()=>document.querySelectorAll('.report-week-history-item').length===3);
     await panel.locator('.report-week-history-item').filter({hasText:'Obsidian'}).filter({hasText:'2026-10-31 ～ 2026-11-08'}).click();
+    await panel.locator('#report-week-history-versions [role="tab"]',{hasText:'Obsidian'}).click();await panel.waitForFunction(()=>document.querySelector('#report-week-history-versions [aria-selected="true"]')?.textContent==='Obsidian');
     await panel.waitForFunction(()=>document.getElementById('report-week-history-preview').textContent.includes('人工总结保留'));
     assert.doesNotMatch(await panel.locator('#report-week-history-preview').innerText(),/deepsleep:weekly/);await panel.locator('#report-week-history-close').click();
     await select('2026-11-07');assert.match(await panel.locator('#report-week-status').textContent(),/2026-10-31 ～ 2026-11-07/);
@@ -360,7 +365,7 @@ async function policy(){const state=await app.evaluate(({BrowserWindow})=>({mode
   if(weeklyHistoryOnly){
     await panel.locator('#report-weekly-tab').click();await panel.locator('#report-week-date').fill('2026-11-08');await panel.locator('#report-week-date').dispatchEvent('change');
     await panel.waitForFunction(()=>document.getElementById('report-week-content').value.includes('本周已保存草稿'));
-    await panel.locator('#report-week-source-tab').click();await panel.locator('#report-week-content').fill('# 正在编辑的草稿\n保留尚未保存的输入。');
+    await viewMode('report-week-view-toggle','source');await panel.locator('#report-week-content').fill('# 正在编辑的草稿\n保留尚未保存的输入。');
     const ledger=fs.readFileSync(path.join(dir,'work-reports.json'),'utf8'),file=path.join(vault,'03-报告/2026/周报/2026-10-26至2026-10-30-周报.md'),original=fs.readFileSync(file,'utf8');
     await panel.locator('#report-history-week').click();const dialog=panel.locator('#report-week-history-dialog');
     await panel.waitForFunction(()=>document.querySelectorAll('.report-week-history-item').length===3&&!document.getElementById('report-week-history-reader').hidden);
@@ -371,9 +376,9 @@ async function policy(){const state=await app.evaluate(({BrowserWindow})=>({mode
     assert.equal(await panel.locator('#report-week-history-title').textContent(),'2026-10-26 ～ 2026-10-30');
     assert.match(await panel.locator('#report-week-history-preview').innerText(),/修复会员缓存边界/);assert.equal(await dialog.locator('img').count(),0,'历史原文不能执行 HTML');
     assert.doesNotMatch(await panel.locator('#report-week-history-preview').innerText(),/period_start/,'阅读预览隐藏元数据');
-    await panel.locator('#report-week-history-source-tab').click();assert.equal(await panel.locator('#report-week-history-markdown').inputValue(),original);
+    await viewMode('report-week-history-view-toggle','source');assert.equal(await panel.locator('#report-week-history-markdown').inputValue(),original);
     assert.equal(await panel.locator('#report-week-history-markdown').evaluate(node=>node.readOnly),true);
-    await panel.locator('#report-week-history-source-tab').press('ArrowLeft');assert.equal(await panel.locator('#report-week-history-preview').isVisible(),true);
+    await viewMode('report-week-history-view-toggle','preview');assert.equal(await panel.locator('#report-week-history-preview').isVisible(),true);
     for(const width of [1060,860,760]){
       await app.evaluate(({BrowserWindow},width)=>{const win=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/index.html'));win.setMinimumSize(700,680);win.setContentSize(width,770);},width);
       await panel.waitForFunction(width=>innerWidth===width,width);
@@ -413,7 +418,7 @@ async function policy(){const state=await app.evaluate(({BrowserWindow})=>({mode
       assert.equal(await preview.evaluate(el=>el.scrollHeight>el.clientHeight),long);
       if(long){const before=await positions();await wheel(preview,200);await panel.waitForFunction(()=>document.getElementById('report-day-preview').scrollTop>0);assert.deepEqual(await positions(),before,'reading must scroll inside the preview');}
       await boundaries(preview,long?'long preview':'short preview');
-      await panel.getByRole('tab',{name:'Markdown 源码',exact:true}).click();
+      await viewMode('report-day-view-toggle','source');
       if(long){const before=await positions();await wheel(source,120);await panel.waitForFunction(()=>document.getElementById('report-day-content').scrollTop>0);assert.deepEqual(await positions(),before,'source must scroll inside the textarea');}
       await boundaries(source,long?'long source':'short source');
       await dialog.locator('[data-close]').click();assert.equal((await positions()).background,background.background);
@@ -443,15 +448,15 @@ async function policy(){const state=await app.evaluate(({BrowserWindow})=>({mode
         assert.ok(icon.x>=text.x+text.width&&icon.x-text.x-text.width<12);assert.ok(Math.abs(icon.y-text.y)<5);assert.ok(badge.x>=icon.x+icon.width);
       }
       await panel.screenshot({path:path.join(out,`work-reports-title-edit-${width}.png`),fullPage:true});
-      await panel.locator('#report-preview-day').click();assert.equal(await preview.isVisible(),true);assert.equal(await source.isVisible(),false);assert.equal(await panel.locator('#report-day-preview-tab').getAttribute('aria-selected'),'true');
+      await panel.locator('#report-preview-day').click();assert.equal(await preview.isVisible(),true);assert.equal(await source.isVisible(),false);assert.equal(await panel.locator('#report-day-view-toggle').getAttribute('data-mode'),'preview');
       assert.equal(await preview.locator('h1').innerText(),'工作日报 · 2026-10-26');assert.deepEqual(await preview.locator('h2').allTextContents(),['今日工作','问题与风险','工作计划']);assert.ok((await preview.locator('strong').allTextContents()).includes(title));
       assert.match(await preview.locator('ul > li > ul').first().innerText(),/验证剧本与资料同步/);assert.match(await preview.innerText(),/保留 \*字面星号\* 与 <img src=x onerror=alert\(1\)>/);assert.equal(await preview.locator('img, script, iframe').count(),0);
       assert.ok(await preview.evaluate(el=>el.scrollWidth<=el.clientWidth));assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
       assert.ok(await panel.locator('#report-archive-day').evaluate(el=>{const rect=el.getBoundingClientRect();return rect.top>=0&&rect.bottom<=innerHeight;}));
       await panel.screenshot({path:path.join(out,`work-reports-daily-preview-${width}.png`),fullPage:true});
-      await panel.getByRole('tab',{name:'Markdown 源码',exact:true}).click();assert.equal(await source.isVisible(),true);assert.equal(await preview.isVisible(),false);assert.equal(await source.inputValue(),expected);
-      await panel.locator('#report-day-source-tab').press('ArrowLeft');assert.equal(await preview.isVisible(),true);assert.equal(await panel.locator('#report-day-preview-tab').evaluate(el=>el===document.activeElement),true);
-      await panel.locator('#report-day-preview-tab').press('End');assert.equal(await source.isVisible(),true);await dialog.locator('[data-close]').click();
+      await viewMode('report-day-view-toggle','source');assert.equal(await source.isVisible(),true);assert.equal(await panel.locator('#report-day-view-toggle').textContent(),'阅读预览');assert.equal(await preview.isVisible(),false);assert.equal(await source.inputValue(),expected);
+      await viewMode('report-day-view-toggle','preview');assert.equal(await preview.isVisible(),true);
+      await viewMode('report-day-view-toggle','source');assert.equal(await source.isVisible(),true);await dialog.locator('[data-close]').click();
     }
     const archive=await panel.evaluate(()=>window.whale.reports('archive-day',{date:'2026-10-26'}));assert.equal(archive.error,undefined);assert.ok(fs.readFileSync(archive.value.path,'utf8').includes(expected.trim()));
     assert.deepEqual(await entries(),original);await policy();assert.deepEqual(errors,[]);console.log('PASS: title-adjacent edit, rendered daily Markdown, literal source text, keyboard tabs, unchanged Markdown archive and 760/1060px layout; isolated hidden windows');return;
@@ -868,7 +873,7 @@ async function policy(){const state=await app.evaluate(({BrowserWindow})=>({mode
   await panel.locator('#report-generate').click();await panel.waitForFunction(()=>document.getElementById('report-week-content').value.includes('工作成果'));
   assert.doesNotMatch(await panel.locator('#report-week-content').inputValue(),/个人购物/);await panel.locator('#report-archive-week').click();await panel.waitForFunction(()=>document.getElementById('report-feedback').textContent.includes('周报已归档'));
   const weekly=path.join(vault,'周报/2026-10-26至2026-10-26-周报.md');fs.appendFileSync(weekly,'\n额外手写备注\n');
-  await panel.locator('#report-week-source-tab').click();await panel.locator('#report-week-content').fill('# 人工整理的周报\n\n交付支付修复并完成上线验证。');await panel.locator('#report-save-week').click();await panel.waitForFunction(()=>document.getElementById('report-feedback').textContent.includes('草稿已保存'));
+  await viewMode('report-week-view-toggle','source');await panel.locator('#report-week-content').fill('# 人工整理的周报\n\n交付支付修复并完成上线验证。');await panel.locator('#report-save-week').click();await panel.waitForFunction(()=>document.getElementById('report-feedback').textContent.includes('草稿已保存'));
   await panel.locator('#report-archive-week').click();await panel.waitForFunction(()=>document.getElementById('report-feedback').textContent.includes('周报已归档'));assert.match(fs.readFileSync(weekly,'utf8'),/额外手写备注/);
   await panel.screenshot({path:path.join(out,'work-reports-weekly.png'),fullPage:true});
   fs.writeFileSync(weekly,fs.readFileSync(weekly,'utf8').replace('上线验证','Obsidian 中的新修改'));

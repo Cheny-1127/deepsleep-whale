@@ -6,23 +6,26 @@ const {dateKey,dailyContent,weekContent}=require('../src/reports/model.cjs');
 const repo='https://gitlab.example.test/business/pay',time=(date,hour=18)=>Date.parse(date+'T'+hour+':00:00+08:00');
 const mr={iid:1,title:'新增支付方式',url:repo+'/-/merge_requests/1',state:'merged',sourceBranch:'feat-cy-pay',targetBranch:'main',mergedAt:time('2026-10-27')};
 function entry(id,date,meta={},extra={}){return {id,sourceKey:id,date,title:'开发支付方式',details:'',project:'business/pay',source:'gitlab',status:'done',included:true,sourceActive:true,sourceMeta:{repositoryUrl:repo,committedAt:time(date,10),...meta},...extra};}
-function release(date='2026-10-28',meta={}){return entry('release',date,{release:true,environment:'prod',rangeVerified:true,direction:'forward',releasedAt:time(date),mergeRequests:[mr],...meta},{source:'jenkins'});}
-function timeline(){return [entry('branch','2026-10-26',{featureBranch:mr.sourceBranch}),entry('merge','2026-10-27',{mergeRequests:[mr],event:'merged'}),release()];}
+// 旧版本保存的 Jenkins 发布记录：现已停用，只用于确认它被忽略。
+function legacyRelease(date='2026-10-28',meta={}){return entry('release',date,{release:true,environment:'prod',rangeVerified:true,direction:'forward',releasedAt:time(date),mergeRequests:[mr],...meta},{source:'jenkins',title:'旧版生产发布'});}
+function timeline(){return [entry('branch','2026-10-26',{featureBranch:mr.sourceBranch}),entry('merge','2026-10-27',{mergeRequests:[mr],event:'merged'}),legacyRelease()];}
 
-test('daily history keeps developing, pending release and completed states at the dates they happened',()=>{
+test('daily history keeps developing and published states at the dates they happened and ignores stored Jenkins releases',()=>{
   const entries=timeline();
-  for(const [date,badge] of [['2026-10-26','开发中'],['2026-10-27','待发布'],['2026-10-28','已完成']]){
+  for(const [date,badge] of [['2026-10-26','开发中'],['2026-10-27','已发布']]){
     const item=workSummary(entries.filter(entry=>entry.date===date),[],{context:entries}).items[0];assert.equal(item.title,mr.title);assert.equal(item.badge,badge);assert.match(dailyContent(entries,date),new RegExp(badge));
   }
-  assert.equal(workSummary([entries[2]],[],{context:entries}).items[0].completedAt,time('2026-10-28'));
-  assert.doesNotMatch(dailyContent(entries,'2026-10-26'),/已完成|待发布/);
+  assert.equal(workSummary([entries[1]],[],{context:entries}).items[0].completedAt,mr.mergedAt);
+  assert.doesNotMatch(dailyContent(entries,'2026-10-26'),/已发布|已完成|待发布/);
+  const legacy=workSummary([entries[2]],[],{context:entries});assert.deepEqual(legacy.items,[]);assert.equal(legacy.rawCount,0);
+  assert.doesNotMatch(dailyContent(entries,'2026-10-28'),/新增支付方式|旧版生产发布|已完成/);
 });
 
 test('weekly summary counts one cross-day feature while retaining each day in details',()=>{
   const result=weekContent(timeline(),'2026-10-28','count={{count}}\n{{summary}}\nDETAILS\n{{details}}').content,[summary,details]=result.split('DETAILS');
-  assert.match(summary,/count=1/);assert.equal((summary.match(/新增支付方式/g)||[]).length,1);assert.match(summary,/已完成/);
-  for(const date of ['2026-10-26','2026-10-27','2026-10-28'])assert.match(details,new RegExp(date));
-  assert.match(details,/开发中/);assert.match(details,/待发布/);assert.match(details,/已完成/);
+  assert.match(summary,/count=1/);assert.equal((summary.match(/新增支付方式/g)||[]).length,1);assert.match(summary,/已发布/);
+  for(const date of ['2026-10-26','2026-10-27'])assert.match(details,new RegExp(date));
+  assert.match(details,/开发中/);assert.match(details,/已发布/);assert.doesNotMatch(result,/2026-10-28|旧版生产发布|已完成|待发布/);
 });
 
 test('test and main merges for the same GitLab feature count as one and retain their dates',()=>{
@@ -46,13 +49,13 @@ test('test and main merges for the same GitLab feature count as one and retain t
   assert.equal(updated[0].badge,'测试中');
 });
 
-test('main merges in nested ossv projects use the automatic release policy',()=>{
+test('main merges in nested projects of any group publish automatically',()=>{
   const day='2026-11-20';
-  for(const [project,badge] of [['ossv/backserver/d-ossv-invest','已发布'],['other/backserver/d-ossv-invest','待发布']]){
+  for(const project of ['ossv/backserver/d-ossv-invest','other/backserver/d-ossv-invest']){
     const url='https://gitlab.example.test/'+project+'/-/merge_requests/59';
     const ref={...mr,iid:59,url,sourceBranch:'feat-cy-1120-tt-website-usage',mergedAt:time(day,20)};
     const code=entry('merge',day,{mergeRequests:[ref],event:'merged'},{project});
-    assert.equal(workSummary([code]).items[0].badge,badge);
+    const item=workSummary([code]).items[0];assert.equal(item.badge,'已发布',project);assert.equal(item.completedAt,ref.mergedAt);
   }
 });
 
@@ -79,8 +82,9 @@ test('environment-suffixed test merges roll into their own repository’s publis
   assert.equal(published.entryIds.length,3);
   assert.ok(published.memberKeys.includes('mr:'+uat.url));
   assert.deepEqual(items.filter(item=>item.badge==='测试中').map(item=>item.mr.url).sort(),[other.url,otherProject.url].sort());
-  assert.deepEqual(workSummary([subsequent],[],{context}).items.map(item=>item.badge),['测试中']);
-  assert.match(weekContent(context,'2026-11-22','{{count}}\n{{summary}}').content,/^4\n/);
+  // main 发布后再回灌 test/uat 属于同一已发布事项，不再单独显示测试中。
+  assert.deepEqual(workSummary([subsequent],[],{context}).items.map(item=>item.badge),['已发布']);
+  assert.match(weekContent(context,'2026-11-22','{{count}}\n{{summary}}').content,/^3\n/);
 });
 
 test('previously confirmed groups retain their main branch identities after adding test MR aliases',()=>{
@@ -98,13 +102,14 @@ test('previously confirmed groups retain their main branch identities after addi
   assert.deepEqual(workMatches(items,entries).items,[]);
 });
 
-test('a release next week never completes the previous week or changes the prior daily report',()=>{
-  const entries=[entry('previous','2026-10-23',{featureBranch:mr.sourceBranch}),entry('current','2026-10-26',{mergeRequests:[mr]}),release()];
+test('a main merge next week never publishes the previous week or changes the prior daily report',()=>{
+  const entries=[entry('previous','2026-10-23',{featureBranch:mr.sourceBranch}),entry('current','2026-10-26',{mergeRequests:[mr]})];
   const previous=weekContent(entries,'2026-10-23').content,current=weekContent(entries,'2026-10-28').content;
-  assert.match(previous,/开发中/);assert.doesNotMatch(previous,/已完成|待发布/);assert.match(current,/已完成/);assert.equal((current.match(/新增支付方式/g)||[]).length,1);
+  assert.match(previous,/开发中/);assert.doesNotMatch(previous,/已发布|已完成|待发布/);assert.match(current,/已发布/);assert.equal((current.match(/新增支付方式/g)||[]).length,1);
+  assert.match(dailyContent(entries,'2026-10-23'),/开发中/);
 });
 
-test('open MRs and unique feature branches group daily commits before a production release',()=>{
+test('open MRs and unique feature branches group daily commits before a main merge',()=>{
   const opened={...mr,state:'opened'};delete opened.mergedAt;
   for(const meta of [{mergeRequests:[opened]},{featureBranch:'feat-cy-pay'}]){
     const entries=[entry('one','2026-10-26',meta),entry('two','2026-10-26',meta)],summary=workSummary(entries);
@@ -112,23 +117,9 @@ test('open MRs and unique feature branches group daily commits before a producti
   }
 });
 
-test('completion requires a verified forward production release containing the feature',()=>{
-  for(const change of [{environment:'test'},{rangeVerified:false},{direction:'rollback'},{direction:'same'},{mergeRequests:[{...mr,iid:2,url:repo+'/-/merge_requests/2'}]}]){
-    const entries=[entry('code','2026-10-28',{mergeRequests:[mr]}),release('2026-10-28',change)];
-    const work=workSummary(entries).items.find(item=>item.mr?.url===mr.url);assert.ok(work);assert.notEqual(work.phase,'completed');assert.notEqual(work.badge,'已完成');
-  }
-});
-
-test('a completed planner note cannot complete its linked feature before deployment',()=>{
+test('a completed planner note cannot complete its linked feature before its main merge',()=>{
   const entries=[entry('code','2026-10-26',{mergeRequests:[mr]}),entry('planner','2026-10-26',{}, {source:'planner',title:'支付方式开发完成'})],members=['mr:'+mr.url,'source:code','source:planner'];
   const item=workSummary(entries,[{id:'group',date:'2026-10-26',title:'新增支付方式',description:'保留工作说明',members}]).items[0];assert.equal(item.badge,'开发中');assert.equal(item.description,'保留工作说明');
-});
-
-test('excluded, removed or inactive production evidence cannot complete a feature',()=>{
-  for(const fields of [{included:false},{removed:true},{sourceActive:false}]){
-    const entries=[entry('code','2026-10-28',{mergeRequests:[mr]}),{...release(),...fields}],item=workSummary(entries).items[0];
-    assert.equal(item.badge,'待发布');assert.equal(item.completedAt,undefined);assert.equal(item.releases.length,0);
-  }
 });
 
 test('ambiguous branch reuse never joins separate MRs into one weekly feature',()=>{
@@ -143,42 +134,51 @@ test('a saved multi-MR work stays one weekly item across later progress without 
   const entries=[entry('one','2026-10-26',{mergeRequests:[mr]}),entry('two','2026-10-26',{mergeRequests:[second]}),entry('later-one','2026-10-27',{mergeRequests:[mr]}),entry('later-two','2026-10-28',{mergeRequests:[second]}),entry('manual','2026-10-28',{}, {source:'manual',title:'独立日常工作',details:'保留人工说明'})];
   const groups=[{id:'combined',date:'2026-10-26',title:'支付方式调整',description:'保留合并说明',members:['mr:'+mr.url,'mr:'+second.url]}];
   const report=weekContent(entries,'2026-10-28','count={{count}}\n{{summary}}',groups).content;
-  assert.match(report,/count=2/);assert.equal((report.match(/支付方式调整/g)||[]).length,1);assert.match(report,/待发布/);assert.match(report,/保留合并说明/);assert.match(report,/独立日常工作/);assert.match(report,/保留人工说明/);
+  assert.match(report,/count=2/);assert.equal((report.match(/支付方式调整/g)||[]).length,1);assert.match(report,/已发布/);assert.doesNotMatch(report,/待发布/);assert.match(report,/保留合并说明/);assert.match(report,/独立日常工作/);assert.match(report,/保留人工说明/);
 });
 
-test('d-minitv-admin accepts its actual target branch while other repositories still require main',()=>{
+test('d-minitv-admin publishes on its actual target branch while other repositories still require main',()=>{
   for(const path of ['ossv/d-minitv-admin','ossv/d-ossv-operate','other/d-minitv-admin']){
     const reference={...mr,url:'https://gitlab.example.test/'+path+'/-/merge_requests/1',targetBranch:'v3.10.0'},code=entry('code','2026-10-27',{mergeRequests:[reference]},{project:path});
-    assert.equal(workSummary([code]).items[0].badge,path==='ossv/d-minitv-admin'?'待发布':'开发中');
-    const deployed={...release('2026-10-28',{mergeRequests:[reference]}),project:path};
-    assert.equal(workSummary([code,deployed]).items.at(-1).badge,'已完成');
+    assert.equal(workSummary([code]).items[0].badge,path==='ossv/d-minitv-admin'?'已发布':'开发中',path);
   }
 });
 
-test('a production release completes the explicitly merged business feature without requiring every project to deploy',()=>{
-  const front={...mr,url:'https://gitlab.example.test/ossv/d-minitv-admin/-/merge_requests/1',targetBranch:'v3.10.0'},date='2026-10-28';
-  const code=entry('front',date,{mergeRequests:[front]}),back=entry('back',date,{mergeRequests:[mr]}),deployed=release(),group={id:'both',date,title:'APP应用类型新增',description:'',members:['mr:'+front.url,'mr:'+mr.url]};
-  const item=workSummary([code,back,deployed],[group]).items[0];assert.equal(item.badge,'已完成');assert.equal(item.completedAt,time(date));
-  assert.equal(workSummary([code,back,deployed]).items.find(item=>item.mr?.url===front.url).badge,'待发布');
-  const frontRelease={...release(date,{mergeRequests:[front]}),id:'front-release',sourceKey:'front-release'};
-  assert.equal(workSummary([code,back,deployed,frontRelease],[group]).items[0].badge,'已完成');
-});
-
-test('production inclusion completes legacy MRs even when merge metadata is missing',()=>{
-  const legacy={iid:mr.iid,title:mr.title,url:mr.url},entries=[entry('old','2026-10-28',{mrChecked:true,mergeRequests:[legacy]}),release('2026-10-28',{mergeRequests:[legacy]})];
-  const item=workSummary(entries).items[0];assert.equal(item.badge,'已完成');assert.equal(item.releases.length,1);
+test('legacy MRs with missing merge metadata stay pending verification even with a stored Jenkins release',()=>{
+  const legacy={iid:mr.iid,title:mr.title,url:mr.url},entries=[entry('old','2026-10-28',{mrChecked:true,mergeRequests:[legacy]}),legacyRelease('2026-10-28',{mergeRequests:[legacy]})];
+  const summary=workSummary(entries),item=summary.items[0];assert.equal(summary.items.length,1);assert.equal(item.badge,'待核对');assert.equal(item.completedAt,undefined);assert.deepEqual(item.releases,[]);assert.deepEqual(item.entryIds,['old']);
   assert.equal(workSummary([entries[0]]).items[0].badge,'待核对');
 });
 
-test('a deployed feature is complete regardless of MR target branch or merge state',()=>{
-  for(const reference of [{...mr,targetBranch:'test'},{...mr,state:'opened',mergedAt:undefined},{...mr,mergedAt:time('2026-10-29')}]){
-    const entries=[entry('code','2026-10-28',{mergeRequests:[reference]}),release('2026-10-28',{mergeRequests:[reference]})];assert.equal(workSummary(entries).items[0].badge,'已完成');
+test('a feature badge follows its MR target branch and merge state on the report day',()=>{
+  for(const [reference,badge] of [[{...mr,targetBranch:'test'},'测试中'],[{...mr,targetBranch:'uat'},'测试中'],[{...mr,state:'opened',mergedAt:undefined},'开发中'],[{...mr,mergedAt:time('2026-10-29')},'开发中'],[{...mr,mergedAt:time('2026-10-28')},'已发布']]){
+    const entries=[entry('code','2026-10-28',{mergeRequests:[reference]})];assert.equal(workSummary(entries).items[0].badge,badge,JSON.stringify(reference));
   }
 });
 
-test('production commit evidence completes a branch without an MR and stays inside its repository and date',()=>{
-  const code=entry('branch','2026-10-26',{featureBranch:'feat-cy-pay',sha:'a'.repeat(40)}),deployed=release('2026-10-28',{repositoryUrl:repo,mergeRequests:[],commitShas:['a'.repeat(40)]}),entries=[code,deployed];
-  const day=workSummary([deployed],[],{context:entries}).items;assert.equal(day.length,1);assert.equal(day[0].badge,'已完成');assert.equal(day[0].title,'开发支付方式');assert.deepEqual(day[0].featureKeys,['branch:'+repo+'|feat-cy-pay']);
-  assert.equal(workSummary([code],[],{context:entries}).items[0].badge,'开发中');assert.match(weekContent(entries,'2026-10-28','count={{count}}\n{{summary}}').content,/count=1/);
-  const other={...deployed,sourceMeta:{...deployed.sourceMeta,repositoryUrl:'https://gitlab.example.test/other/pay'}};assert.equal(workSummary([code],[],{context:[code,other],periodEnd:'2026-11-01'}).items[0].badge,'开发中');
+test('a feature branch merged to main stays published across repeated test merges before or after it',()=>{
+  const project='ossv/d-overseas-admin',base='https://gitlab.example.test/'+project+'/-/merge_requests/',sourceBranch='feat-cy-1126-manual-drama-project';
+  const make=(iid,targetBranch,date,hour)=>({...mr,iid,title:'短剧弹窗支持新增',url:base+iid,targetBranch,sourceBranch,mergedAt:time(date,hour)});
+  const firstTest=make(15,'test','2026-11-27',14),secondTest=make(16,'test','2026-11-27',16),main=make(17,'main','2026-11-27',17),backfill=make(18,'test','2026-11-28',10);
+  const entries=[entry('a','2026-11-27',{mergeRequests:[main,firstTest]},{project}),entry('b','2026-11-27',{mergeRequests:[main,secondTest]},{project}),entry('c','2026-11-27',{mergeRequests:[firstTest]},{project}),entry('d','2026-11-27',{mergeRequests:[secondTest]},{project}),entry('e','2026-11-28',{mergeRequests:[backfill]},{project})];
+  const items=workSummary(entries,[],{context:entries,periodEnd:'2026-11-29'}).items;
+  assert.equal(items.length,1);assert.equal(items[0].badge,'已发布');assert.equal(items[0].mr.iid,17);
+  assert.deepEqual(workSummary(entries.slice(4),[],{context:entries}).items.map(item=>item.badge),['已发布']);
+});
+
+test('a test-only feature whose commit is later found on main counts as published from that time',()=>{
+  const project='ossv/d-overseas-admin',testMr={...mr,iid:12,title:'同步短剧关联剧本与分发字段',url:'https://gitlab.example.test/'+project+'/-/merge_requests/12',sourceBranch:'feat-cy-1124-drama-project-picker',targetBranch:'test',mergedAt:time('2026-11-24',14)};
+  const code=entry('code','2026-11-24',{sha:'d'.repeat(40),mergeRequests:[testMr],mainSeenAt:time('2026-11-28',12)},{project}),merged=entry('merged','2026-11-24',{mergeRequests:[testMr],event:'merged'},{project});
+  const entries=[code,merged];
+  assert.deepEqual(workSummary(entries,[],{context:entries,periodEnd:'2026-11-24'}).items.map(item=>item.badge),['测试中'],'发现进入 main 之前保持测试中');
+  assert.deepEqual(workSummary(entries,[],{context:entries,periodEnd:'2026-11-29'}).items.map(item=>item.badge),['已发布']);
+  assert.match(weekContent(entries,{start:'2026-11-23',end:'2026-11-29'},'{{summary}}').content,/同步短剧关联剧本与分发字段\*\*（已发布）/);
+});
+
+test('main merges publish automatically in every repository group',()=>{
+  for(const group of ['devops','business']){
+    const url='https://gitlab.example.test/'+group+'/feishu-notifier/-/merge_requests/16',merged={...mr,iid:16,url,sourceBranch:'feat-cy-1127-tt-convert',mergedAt:time('2026-11-27')};
+    const entries=[entry('code','2026-11-27',{mergeRequests:[merged]},{project:group+'/feishu-notifier'}),entry('merged','2026-11-27',{mergeRequests:[merged],event:'merged'},{project:group+'/feishu-notifier'})];
+    assert.deepEqual(workSummary(entries,[],{context:entries}).items.map(item=>item.badge),['已发布'],group);
+  }
 });

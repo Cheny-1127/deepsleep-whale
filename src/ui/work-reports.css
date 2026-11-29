@@ -46,6 +46,9 @@
 .report-source-card .report-entry-head { flex-direction: column; }
 .report-match-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--ui-divider); }
 .report-match-footer > .report-actions { margin-left: auto; }
+#report-match-move-dialog { box-sizing: border-box; width: min(560px, calc(100vw - 48px)); }
+.report-match-move-list { display: grid; gap: 8px; max-height: 50vh; overflow-y: auto; overscroll-behavior-y: contain; margin: 12px 0 0; padding: 2px; }
+.report-match-move-heading { margin: 8px 0 0; font-size: 13px; color: var(--ui-text-muted); }
 #report-matches-actions { margin-top: 12px; }
 .report-entry { padding: 18px; }
 .report-entry-head { display: flex; justify-content: space-between; gap: 14px; align-items: start; }
@@ -115,23 +118,30 @@
 /* 预览到达滚动边界时截断滚动链，并锁住根页面，避免滚动传给下层。 */
 html:has(#report-preview-dialog[open]), html:has(#report-week-history-dialog[open]) { overflow: hidden; }
 #report-preview-dialog { width: min(840px, calc(100vw - 48px)); box-sizing: border-box; overscroll-behavior-y: contain; }
-#report-preview-dialog .ui-tabs { margin: 18px 0 16px; }
+#report-preview-dialog .report-view-bar { margin: 18px 0 16px; }
 #report-preview-dialog .report-preview, .report-markdown { box-sizing: border-box; min-height: 280px; max-height: 55vh; overflow: auto; overscroll-behavior-y: contain; }
 .report-markdown { padding: 22px 24px; border: 1px solid var(--ui-divider); border-radius: var(--ui-radius-control); font-size: 14px; line-height: 1.85; overflow-wrap: anywhere; }
 .report-markdown h1 { margin: 0 0 16px; font-size: 24px; line-height: 1.5; }
 .report-markdown h2 { margin: 24px 0 12px; font-size: 18px; line-height: 1.5; }
 .report-markdown h3, .report-markdown h4, .report-markdown h5, .report-markdown h6 { margin: 20px 0 10px; font-size: 16px; }
 .report-markdown p { margin: 12px 0; }
-.report-markdown ul { margin: 10px 0; padding-left: 24px; list-style: disc; }
+.report-markdown ul, .report-markdown ol { margin: 10px 0; padding-left: 24px; list-style: disc; }
+.report-markdown ol { list-style: decimal; }
 .report-markdown li { margin: 8px 0; }
 .report-markdown li > ul { margin: 6px 0; list-style: circle; }
-.report-markdown li > ul > li { margin: 4px 0; color: var(--ui-text-muted); }
+.report-markdown li > ol { margin: 6px 0; }
+.report-markdown li > ul > li, .report-markdown li > ol > li { margin: 4px 0; color: var(--ui-text-muted); }
 .report-markdown strong { font-weight: 600; }
 .report-markdown blockquote { margin: 12px 0; padding: 2px 14px; border-left: 3px solid var(--ui-accent); color: var(--ui-text-muted); }
 .report-markdown > :first-child { margin-top: 0; }
 .report-markdown > :last-child { margin-bottom: 0; }
+/* 版本页签在左、预览/源码切换在右，共用一条分隔线。 */
+.report-view-bar { display: flex; align-items: center; gap: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--ui-divider); }
+.report-view-bar > .ui-tabs { flex: 1 1 auto; min-width: 0; flex-wrap: wrap; margin: 0; padding: 0; border: 0; }
+.report-view-bar > .ui-tabs[hidden] { display: none; }
+.report-view-toggle { flex: none; margin-left: auto; }
 .report-week-card { padding: 20px; }
-.report-week-card > .ui-tabs { margin: 16px 0; }
+.report-week-card > .report-view-bar { margin: 16px 0; }
 #report-week-content { box-sizing: border-box; }
 #report-week-history-dialog { box-sizing: border-box; width: min(1040px, calc(100vw - 48px)); height: min(760px, calc(100vh - 48px)); overflow: hidden; padding: 24px; }
 #report-week-history-dialog[open] { display: flex; flex-direction: column; }
@@ -146,9 +156,15 @@ html:has(#report-preview-dialog[open]), html:has(#report-week-history-dialog[ope
 .report-week-history-reader { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .report-week-history-reader h3 { margin: 0; font-size: 15px; }
 .report-week-history-reader > .report-note { margin: 8px 0 12px; }
-.report-week-history-reader > .ui-tabs { margin-bottom: 12px; }
+.report-week-history-reader > .report-view-bar { margin-bottom: 12px; }
 #report-week-history-preview, #report-week-history-source { flex: 1; min-height: 0; max-height: none; }
 #report-week-history-source { display: flex; }
+#report-week-revise-dialog { box-sizing: border-box; width: min(840px, calc(100vw - 48px)); max-height: calc(100vh - 48px); overscroll-behavior-y: contain; }
+#report-week-revise-dialog textarea#report-week-revise-direction { box-sizing: border-box; width: 100%; resize: vertical; }
+.report-week-revise-result { margin-top: 16px; }
+.report-week-revise-result > .report-view-bar { margin-bottom: 12px; }
+#report-week-revise-preview, #report-week-revise-markdown { max-height: 42vh; min-height: 200px; }
+#report-week-revise-markdown { box-sizing: border-box; }
 #report-week-history-markdown { flex: 1; min-height: 0; max-height: none; box-sizing: border-box; }
 @media (max-width: 700px) { .report-week-history-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(90px, 140px) minmax(0, 1fr); gap: 14px; } #report-week-history-dialog { padding: 16px; } }
 .report-inline-input { display: flex; gap: 8px; align-items: center; }

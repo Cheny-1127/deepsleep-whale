@@ -1,6 +1,7 @@
 'use strict';
 const {mrReference,createLifecycle,applyPhases}=require('./work-lifecycle.cjs');
-const active=e=>!e.removed&&e.sourceActive!==false&&e.included!==false;
+// Jenkins 发布记录已停用，旧数据中的此类来源不再进入报告。
+const active=e=>!e.removed&&e.sourceActive!==false&&e.included!==false&&e.source!=='jenkins';
 const eventTime=e=>[e.sourceMeta?.releasedAt,e.sourceMeta?.completedAt,e.sourceMeta?.committedAt].find(Number.isFinite)||Date.parse(e.date+'T00:00:00+08:00');
 const order=(a,b)=>a.time-b.time||a.key.localeCompare(b.key);
 const cleanTitle=value=>String(value||'').trim().replace(/^(?:feat|fix|perf|refactor|chore|docs|test|build|ci|style|revert)(?:\([^\n)]*\))?!?[:：]\s*/i,'');
@@ -20,27 +21,6 @@ function businessTitle(title,details){
   const clean=cleanTitle(title);
   return /^(?:Merge branch|Merge remote-tracking branch)\b/i.test(clean)?businessLines(details).split('\n')[0]||'整理代码变更':clean;
 }
-function releaseTitle(entry){
-  const meta=entry.sourceMeta||{};
-  if(meta.direction==='rollback')return '完成生产版本回退';
-  if(meta.direction==='same')return '完成生产服务维护';
-  const titles=(meta.mergeRequests||[]).map(mr=>businessTitle(mr.title,''));
-  if(!titles.length&&Array.isArray(meta.ownCommitTitles))titles.push(...meta.ownCommitTitles.map(title=>businessTitle(title,'')));
-  if(!titles.length&&!Array.isArray(meta.ownCommitTitles))for(const line of (entry.details||'').split(/\r?\n/)){
-    const match=line.match(/^MR\s*!\d+[：:]\s*(.+)$/)||line.match(/^直接提交\s+[a-f0-9]+[：:]\s*(.+?)(?:（[^（）]*）)?$/i);if(match)titles.push(businessTitle(match[1],''));
-  }
-  return [...new Set(titles)].join('；')||'完成生产服务更新';
-}
-function releaseDescription(entry,mr){
-  let selected=false;const lines=[];
-  for(const line of (entry.details||'').split(/\r?\n/)){
-    const header=line.match(/^MR\s*!(\d+)[：:]/);
-    if(header){selected=Number(header[1])===mr.iid;continue;}
-    if(/^直接提交\s/.test(line))selected=false;
-    if(selected&&/^\s+/.test(line))lines.push(line.replace(/^\s+[a-f0-9]{8,64}\s+/i,'').trim().replace(/（[^（）]*）$/,''));
-  }
-  return businessLines(lines.join('\n'),mr.title);
-}
 function workSummary(entries,workGroups=[],{context=entries,periodEnd}={}){
   const records=entries.filter(active),groups=new Map(),linked=[],lifecycle=createLifecycle(context);
   function attach(item,entry){if(!item.entryIds.includes(entry.id))item.entryIds.push(entry.id);}
@@ -49,7 +29,7 @@ function workSummary(entries,workGroups=[],{context=entries,periodEnd}={}){
     if(!groups.has(key))groups.set(key,{key,date:entry.date,title:businessTitle(mr.title,entry.details),project:entry.project,status:'done',kind:'mr',...lifecycle.state(mr,entry.date),mr,featureKeys:lifecycle.mrKeys(mr),time:eventTime(entry),description:'',entryIds:[],releases:[],warnings:[]});
     const item=groups.get(key);item.time=Math.min(item.time,eventTime(entry));attach(item,entry);
     if(item.phase==='unverified'&&!item.warnings.length)item.warnings.push('MR 合并信息不完整，请核对来源');
-    const description=entry.source==='gitlab'?entry.details:entry.source==='jenkins'?releaseDescription(entry,mr):'';
+    const description=entry.source==='gitlab'?entry.details:'';
     if(description)item.description=businessLines([item.description,description].filter(Boolean).join('\n'),item.title);
     return item;
   }
@@ -59,24 +39,18 @@ function workSummary(entries,workGroups=[],{context=entries,periodEnd}={}){
     const item=groups.get(key);attach(item,entry);if(entry.source==='gitlab')item.description=businessLines([item.description,entry.details].filter(Boolean).join('\n'),item.title);item.time=Math.min(item.time,eventTime(entry));return item;
   }
   function standalone(entry,kind=entry.source){
-    const meta=entry.sourceMeta||{},release=entry.source==='jenkins'&&meta.release===true;
-    const badge=entry.status==='blocked'?'待解决':entry.status==='planned'?'计划':release?'已完成':['git','gitlab'].includes(entry.source)?'开发中':'已完成';
-    const automatic=!entry.edited&&['git','gitlab','jenkins'].includes(entry.source);
-    const title=automatic?(release?releaseTitle(entry):businessTitle(entry.title,entry.details)):entry.title;
-    const item={key:entry.id||entry.sourceKey,date:entry.date,title,project:entry.project,status:entry.status,kind:release?'release':kind,badge,time:eventTime(entry),description:release&&!entry.edited?'':automatic?businessLines(entry.details,title):entry.details||'',entryIds:[entry.id],releases:[],warnings:[]};
-    if(release)item.releases.push(releaseEvent(entry));
-    if(meta.rangeVerified===false)item.warnings.push('缺少前次版本，MR 完整范围待核对');
+    const meta=entry.sourceMeta||{};
+    const badge=entry.status==='blocked'?'待解决':entry.status==='planned'?'计划':['git','gitlab'].includes(entry.source)?'开发中':'已完成';
+    const automatic=!entry.edited&&['git','gitlab'].includes(entry.source);
+    const title=automatic?businessTitle(entry.title,entry.details):entry.title;
+    const item={key:entry.id||entry.sourceKey,date:entry.date,title,project:entry.project,status:entry.status,kind,badge,time:eventTime(entry),description:automatic?businessLines(entry.details,title):entry.details||'',entryIds:[entry.id],releases:[],warnings:[]};
     if((meta.mergeRequests||[]).length>1)item.warnings.push('此提交关联多个 MR，暂未自动归组');
     if(entry.relatedMr)item.warnings.push('关联 MR 不在当天纳入的记录中，暂独立展示');
     groups.set(item.key,item);
   }
-  function releaseEvent(entry){const meta=entry.sourceMeta||{};return {id:entry.id,time:eventTime(entry),target:meta.target||meta.environment||'生产',buildNumber:meta.buildNumber,url:entry.evidence,kind:meta.direction==='rollback'?'回退':meta.direction==='same'?'重复发布':'发布'};}
   for(const entry of records){
     if(entry.relatedMr&&['manual','planner'].includes(entry.source)&&entry.status==='done'){linked.push(entry);continue;}
-    const meta=entry.sourceMeta||{};
-    if(!entry.edited&&entry.status==='done'&&entry.source==='jenkins'&&lifecycle.releaseFeatures(entry).length){
-      for(const feature of lifecycle.releaseFeatures(entry)){const item=feature.mr?mrItem(entry,feature.mr):branchItem(entry,feature);item.releases.push(releaseEvent(entry));if(meta.directCommitCount)item.warnings.push('本次发布另含 '+meta.directCommitCount+' 条直接提交，见原始明细');}
-    }else if(!entry.edited&&entry.status==='done'&&entry.source==='gitlab'&&lifecycle.feature(entry)){
+    if(!entry.edited&&entry.status==='done'&&entry.source==='gitlab'&&lifecycle.feature(entry)){
       const feature=lifecycle.feature(entry);
       if(feature.mr)mrItem(entry,feature.mr);
       else branchItem(entry,feature);

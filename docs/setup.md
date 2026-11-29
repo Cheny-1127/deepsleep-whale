@@ -256,9 +256,6 @@ Sub2API v0.2.17 使用系统设置中的单个全局管理员 Key，没有可配
 | `WHALE_QUOTA_API_KEY` | Sub2API 管理 Key | 非空时优先使用；为空时兼容旧凭据文件 |
 | `WHALE_QUOTA_TOKEN_FILE` | 兼容旧 Sub2API 管理 Key 文件 | 项目根目录的 `token`；相对路径按项目根目录解析 |
 | `WHALE_REPORT_OBSIDIAN_DIR` | 工作报告初始归档目录 | 已存在的绝对路径；首次读取后以页面保存的配置为准 |
-| `WHALE_REPORT_JENKINS_URL` | Jenkins 地址 | 含必要的上下文路径，不含账号、查询或片段 |
-| `WHALE_REPORT_JENKINS_USERNAME` | Jenkins 用户名 | 具有指定任务历史读取权限 |
-| `WHALE_REPORT_JENKINS_TOKEN` | Jenkins API Token | 仅主进程读取，不写入报告数据 |
 | `WHALE_CODEX_BIN` | Codex Hooks 检测与默认 Codex 执行程序 | 优先使用该变量；未提供可用文件时检查内置应用路径及 `PATH`，微信实例的显式路径优先于默认检测 |
 | `CODEX_HOME` | Codex 配置目录，也用于全局 Archery MCP 配置查找 | `~/.codex`；微信自定义实例可单独指定目录 |
 | `WHALE_DATA_DIR` | 桌宠数据与事件 socket 目录 | `~/Library/Application Support/deepsleep-whale-pet/` |
@@ -273,7 +270,7 @@ Sub2API v0.2.17 使用系统设置中的单个全局管理员 Key，没有可配
 
 ## 10. 工作报告
 
-从“工作报告 → 配置”设置来源、Obsidian 目录、周报模板和自动处理开关；未配置的 Git / Jenkins 来源不会连接。首次归档前确认目录在运行桌宠的电脑上已存在。详细步骤及限制见 [工作报告配置](work-reports.md)。
+从“工作报告 → 配置”设置来源、Obsidian 目录、周报模板和自动处理开关；未配置的 Git 来源不会连接。首次归档前确认目录在运行桌宠的电脑上已存在。详细步骤及限制见 [工作报告配置](work-reports.md)。
 
 ## 11. 常见问题
 

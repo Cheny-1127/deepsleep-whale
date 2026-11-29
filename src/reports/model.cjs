@@ -21,7 +21,7 @@ function gitlabUrl(value){
   try{const url=new URL(value);if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||typeof value!=='string'||value.length>2000)throw Error();return url.href.replace(/\/+$/,'');}
   catch{throw Object.assign(Error('GitLab 地址须为 HTTPS 站点地址，可包含部署子路径，不能包含账号、查询参数或片段'),{reportSafe:true});}
 }
-function defaultSettings(archiveDir=''){return {syncPlanner:true,autoCollect:false,intervalMinutes:15,lookbackDays:14,repositories:[],gitlabProjects:[],gitlabAuthorMode:'email',gitlabAuthors:'',gitlabAuthorNames:'',jenkinsJobs:[],archiveDir,dailyDir:'日报',weeklyDir:'周报',autoArchive:false,autoWeekly:false,weeklyTemplate:DEFAULT_TEMPLATE,aiWeeklyTemplate:DEFAULT_AI_WEEK_TEMPLATE};}
+function defaultSettings(archiveDir=''){return {syncPlanner:true,autoCollect:false,intervalMinutes:15,lookbackDays:14,repositories:[],gitlabProjects:[],gitlabAuthorMode:'email',gitlabAuthors:'',gitlabAuthorNames:'',archiveDir,dailyDir:'日报',weeklyDir:'周报',autoArchive:false,autoWeekly:false,weeklyTemplate:DEFAULT_TEMPLATE,aiWeeklyTemplate:DEFAULT_AI_WEEK_TEMPLATE};}
 function settingsInput(value,previous=defaultSettings()) {
   const next={...previous,...value};
   for(const key of ['syncPlanner','autoCollect','autoArchive','autoWeekly'])if(typeof next[key]!=='boolean')throw Error('无效的自动处理开关');
@@ -33,7 +33,8 @@ function settingsInput(value,previous=defaultSettings()) {
   const aiWeeklyTemplate=text(next.aiWeeklyTemplate,20000);if(!aiWeeklyTemplate)throw Error('请填写 AI 周报模板');
   for(const match of aiWeeklyTemplate.matchAll(/\{\{([^{}]+)\}\}/g))if(!['week_start','week_end'].includes(match[1]))throw Error('AI 周报模板只支持开始日期和截止日期占位符');
   if(!/^## 本周(?:工作)?思考\s*$/m.test(aiWeeklyTemplate)||!/^## 下周(?:工作)?计划\s*$/m.test(aiWeeklyTemplate))throw Error('AI 周报模板须包含“本周工作思考”和“下周工作计划”栏目');
-  if(!Array.isArray(next.repositories)||next.repositories.length>20||!Array.isArray(next.jenkinsJobs)||next.jenkinsJobs.length>20)throw Error('Git 仓库和 Jenkins 任务各最多 20 项');
+  // 已停用 Jenkins 来源：旧配置中的 jenkinsJobs 直接丢弃，不再校验或保存。
+  if(!Array.isArray(next.repositories)||next.repositories.length>20)throw Error('Git 仓库最多 20 项');
   const unique=new Set();
   const repositories=next.repositories.map(item=>{
     const directory=text(item.path,2000),project=text(item.project,100),authors=text(item.authors,1000).split(/[,，\n]/).map(v=>v.trim().toLowerCase()).filter(Boolean);
@@ -53,16 +54,7 @@ function settingsInput(value,previous=defaultSettings()) {
   if(gitlabAuthorMode==='name'&&((gitlabProjects.length&&!gitlabAuthorNames)||/[\0\r]/.test(gitlabAuthorNames)))throw Error('请填写要采集的 GitLab 作者名，多项用逗号分隔');
   const gitlabAuthors=[...new Set(text(next.gitlabAuthors,1000).split(/[,，\n]/).map(v=>v.trim().toLowerCase()).filter(Boolean))].join(',');
   if(gitlabAuthorMode==='email'&&((gitlabProjects.length&&!gitlabAuthors)||gitlabAuthors.split(',').filter(Boolean).some(v=>!/^[^\s@]+@[^\s@]+$/.test(v))))throw Error('请填写要采集的 GitLab 作者邮箱，多项用逗号分隔');
-  unique.clear();
-  const jenkinsJobs=next.jenkinsJobs.map(item=>{
-    const job=text(item.job,500),project=text(item.project,100),environment=text(item.environment,50),target=text(item.target,100),userIds=text(item.userIds,1000);
-    if(!job||job.split('/').some(v=>!v||v==='.'||v==='..')||/[\0\r\n?#\\]/.test(job)||!project||!userIds)throw Error('Jenkins 来源需填写任务路径、项目名和发布人账号');
-    if(unique.has(job))throw Error('Jenkins 任务不能重复');unique.add(job);
-    const aliases=[...new Set(text(item.repositoryAliases,2000).split(/[,，\n]/).map(v=>v.trim()).filter(Boolean))];
-    if(aliases.length>10||aliases.some(v=>!/^[\w.-]+(?:\/[\w.-]+)+$/.test(v)||v.split('/').some(part=>part==='.'||part==='..')))throw Error('历史仓库路径须为 group/repository，多项用逗号分隔，最多 10 项');
-    return {job,project,environment,target,userIds,deploySuccess:item.deploySuccess===true,...(aliases.length?{repositoryAliases:aliases.join(',')}:{})};
-  });
-  return {syncPlanner:next.syncPlanner,autoCollect:next.autoCollect,intervalMinutes:next.intervalMinutes,lookbackDays:next.lookbackDays,repositories,gitlabProjects,gitlabAuthorMode,gitlabAuthors,gitlabAuthorNames,jenkinsJobs,
+  return {syncPlanner:next.syncPlanner,autoCollect:next.autoCollect,intervalMinutes:next.intervalMinutes,lookbackDays:next.lookbackDays,repositories,gitlabProjects,gitlabAuthorMode,gitlabAuthors,gitlabAuthorNames,
     archiveDir,dailyDir:relativeDirectory(next.dailyDir,'日报'),weeklyDir:relativeDirectory(next.weeklyDir,'周报'),autoArchive:next.autoArchive,autoWeekly:next.autoWeekly,weeklyTemplate:template,aiWeeklyTemplate};
 }
 function entryInput(value){
@@ -116,7 +108,7 @@ function dismissedMatchesInput(value=[]){
     return result;
   });
 }
-const active=entry=>!entry.removed&&entry.sourceActive!==false&&entry.included!==false;
+const active=entry=>!entry.removed&&entry.sourceActive!==false&&entry.included!==false&&entry.source!=='jenkins';
 const md=value=>String(value||'').replace(/[\\`*_\[\]<>#]/g,'\\$&').replace(/\r?\n/g,' / ');
 function workLine(item){
   const lines=[`- **${md(item.title)}**（${md(item.badge)}）`];

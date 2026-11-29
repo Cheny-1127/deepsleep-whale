@@ -43,16 +43,6 @@ test('editing an automatic MR work preserves its sources, accepts later commits 
   const restored=await restarted.action('unmerge-work',{date,id:after.work.items[0].groupId});assert.equal(restored.work.items.length,1);assert.equal(restored.work.items[0].title,mr.title);assert.deepEqual(restored.entries,after.entries);
 });
 
-test('editing one MR in a shared deployment never changes the other work or its evidence',async t=>{
-  const f=fixture(t),date='2026-10-26',reports=f.create();await reports.action('save-entry',{date,title:'共享发布',project:'business/service',status:'done'});reports.close();
-  const file=path.join(f.dir,'work-reports.json'),saved=JSON.parse(fs.readFileSync(file,'utf8'));
-  Object.assign(saved.entries[0],{source:'jenkins',edited:false,sourceMeta:{release:true,rangeVerified:true,direction:'forward',target:'EKS',buildNumber:42,releasedAt:NOW,mergeRequests:[1,2].map(iid=>({iid,title:'事项 '+iid,url:'https://gitlab.example.test/business/service/-/merge_requests/'+iid}))}});fs.writeFileSync(file,JSON.stringify(saved));
-  const current=f.create(),before=current.snapshot({date});assert.equal(before.work.items.length,2);assert.equal(before.work.items[0].memberKeys.length,1);
-  const result=await current.action('save-work',{date,key:before.work.items[0].key,title:'补充处理结论',description:'只调整第一项工作'});
-  assert.equal(result.work.items.length,2);assert.equal(result.work.items.find(item=>item.groupId).title,'补充处理结论');assert.equal(result.work.items.find(item=>item.mr?.iid===2).title,'事项 2');assert.equal(result.work.releaseCount,1);assert.deepEqual(result.entries,before.entries);
-  const restarted=f.create().snapshot({date});assert.equal(restarted.error,'');assert.equal(restarted.work.items.length,2);assert.equal(restarted.work.items.find(item=>item.groupId).description,'只调整第一项工作');
-});
-
 test('removing an MR work removes its current commits together and survives restart and recollection',async t=>{
   const f=fixture(t),date='2026-10-26',mr={iid:119,title:'别人的支付功能',url:'https://gitlab.example.test/business/pay/-/merge_requests/119'};
   const reports=f.create({gitlabStore:{load:()=>({url:'https://gitlab.example.test',token:'fixture'})},gitlabCollector:async()=>Array.from({length:2},(_,i)=>({source:'gitlab',sourceKey:'gitlab:remove:'+i,title:'提交 '+i,date,project:'business/pay',status:'done',sourceMeta:{mrChecked:true,mergeRequests:[mr]}}))});
@@ -73,11 +63,20 @@ test('removing a merged work is atomic and preserves other dates and saved draft
   await assert.rejects(reports.action('remove-work',{date,key:work.key}),/事项已变化/);
 });
 
-test('removing a work cannot delete a deployment source shared with another MR',async t=>{
-  const f=fixture(t),date='2026-10-26',reports=f.create();await reports.action('save-entry',{date,title:'共享发布',status:'done'});reports.close();
+test('stored Jenkins deployments, sources and job settings are ignored after restart and untouched by removing other work',async t=>{
+  const f=fixture(t),date='2026-10-26',reports=f.create();
+  for(const title of ['共享发布','独立整理'])await reports.action('save-entry',{date,title,status:'done'});reports.close();
   const file=path.join(f.dir,'work-reports.json'),saved=JSON.parse(fs.readFileSync(file,'utf8'));
-  Object.assign(saved.entries[0],{source:'jenkins',edited:false,sourceMeta:{release:true,rangeVerified:true,direction:'forward',releasedAt:NOW,mergeRequests:[1,2].map(iid=>({iid,title:'事项 '+iid,url:'https://gitlab.example.test/business/service/-/merge_requests/'+iid}))}});fs.writeFileSync(file,JSON.stringify(saved));
-  const current=f.create(),before=current.snapshot({date});await assert.rejects(current.action('remove-work',{date,key:before.work.items[0].key}),/共用来源/);assert.deepEqual(current.snapshot({date}),before);
+  Object.assign(saved.entries.find(entry=>entry.title==='共享发布'),{source:'jenkins',edited:false,sourceMeta:{release:true,rangeVerified:true,direction:'forward',releasedAt:NOW,mergeRequests:[1,2].map(iid=>({iid,title:'事项 '+iid,url:'https://gitlab.example.test/business/service/-/merge_requests/'+iid}))}});
+  saved.settings.jenkinsJobs=[{job:'prod/pay',project:'business/service',environment:'prod',userIds:'cy'}];
+  saved.sources=[{key:'jenkins:prod/pay',project:'business/service',date:date,since:NOW-86400000,until:NOW,checkedAt:NOW,count:1,error:''}];
+  fs.writeFileSync(file,JSON.stringify(saved));
+  const current=f.create(),before=current.snapshot({date});
+  assert.equal(before.error,'');assert.equal(Object.hasOwn(before.settings,'jenkinsJobs'),false);assert.deepEqual(before.sources,[]);
+  assert.deepEqual(before.entries.map(entry=>entry.title),['独立整理']);assert.deepEqual(before.work.items.map(item=>item.title),['独立整理']);assert.equal(before.work.releaseCount,0);
+  assert.doesNotMatch((await current.action('preview-day',{date})).content,/共享发布|事项 1|事项 2/);
+  const removed=await current.action('remove-work',{date,key:before.work.items[0].key});assert.deepEqual(removed.entries,[]);assert.deepEqual(removed.work.items,[]);
+  const stored=JSON.parse(fs.readFileSync(file,'utf8'));assert.equal(stored.entries.find(entry=>entry.source==='jenkins').removed,false);assert.equal(Object.hasOwn(stored.settings,'jenkinsJobs'),false);
 });
 
 test('a merged work stays a merge when one source is excluded',async t=>{
@@ -88,19 +87,21 @@ test('a merged work stays a merge when one source is excluded',async t=>{
   const current=reports.snapshot({date});assert.equal(current.work.items.length,1);assert.equal(current.work.items[0].groupId,merged.work.items[0].groupId);assert.equal(current.work.items[0].editOnly,false);assert.equal(f.create().snapshot({date}).work.items[0].editOnly,false);
 });
 
-test('collection carries a feature from branch development through main merge to production without rewriting past days',async t=>{
-  const f=fixture(t),host='https://gitlab.example.test',project='business/pay',branch='feat-cy-pay',mergedAt=Date.parse('2026-10-27T17:00:00+08:00'),releasedAt=Date.parse('2026-10-28T16:00:00+08:00');let stage=0,currentTime=NOW;
-  const raw={iid:1,project_id:1,title:'新增支付方式',state:'merged',source_branch:branch,target_branch:'main',merged_at:new Date(mergedAt).toISOString()},mr={iid:1,title:raw.title,url:host+'/'+project+'/-/merge_requests/1',state:'merged',sourceBranch:branch,targetBranch:'main',mergedAt};
+test('collection carries a feature from branch development through main merge to publication without rewriting past days',async t=>{
+  const f=fixture(t),host='https://gitlab.example.test',project='business/pay',branch='feat-cy-pay',mergedAt=Date.parse('2026-10-27T17:00:00+08:00');let stage=0,currentTime=NOW;
+  const raw={iid:1,project_id:1,title:'新增支付方式',state:'merged',source_branch:branch,target_branch:'main',merged_at:new Date(mergedAt).toISOString()};
   const reports=f.create({now:()=>currentTime,gitlabStore:{load:()=>({url:host,token:'fixture'})},gitlabFetchImpl:async url=>{
     const path=new URL(url).pathname;
     return Response.json(path.endsWith('/repository/commits')?[{id:'a'.repeat(40),title:'开发支付方式',message:'开发支付方式\n补充支付处理',author_name:'cy',author_email:'cy@example.test',committed_date:'2026-10-26T10:00:00+08:00'}]:path.endsWith('/refs')?[{type:'branch',name:branch}]:path.endsWith('/merge_requests/1')?raw:stage?[raw]:[],{headers:{'x-next-page':''}});
-  },jenkinsCollector:async()=>stage<2?[]:[{source:'jenkins',sourceKey:'jenkins:feature:42',date:'2026-10-28',title:'发布完成',project,status:'done',sourceMeta:{release:true,environment:'prod',direction:'forward',rangeVerified:true,releasedAt,completedAt:releasedAt,mergeRequests:[mr]}}]});
-  await reports.action('settings',{gitlabProjects:[{host,projectId:1,project}],gitlabAuthors:'cy@example.test',jenkinsJobs:[{job:'prod/pay',project,environment:'prod',target:'EKS',userIds:'cy'}]});await reports.action('collect');assert.equal(reports.snapshot({date:'2026-10-26'}).work.items[0].badge,'开发中');
+  }});
+  await reports.action('settings',{gitlabProjects:[{host,projectId:1,project}],gitlabAuthors:'cy@example.test'});await reports.action('collect');assert.equal(reports.snapshot({date:'2026-10-26'}).work.items[0].badge,'开发中');
   const initial=reports.snapshot({date:'2026-10-26'});await reports.action('save-work',{date:initial.date,key:initial.work.items[0].key,title:raw.title,description:'保留开发说明'});assert.deepEqual(reports.snapshot({date:initial.date}).entries,initial.entries);
-  stage=1;currentTime=Date.parse('2026-10-27T18:00:00+08:00');await reports.action('collect');assert.equal(reports.snapshot({date:'2026-10-27'}).work.items[0].badge,'待发布');assert.equal(reports.snapshot({date:'2026-10-26'}).work.items[0].badge,'开发中');assert.deepEqual(reports.snapshot({date:initial.date}).entries,initial.entries);assert.equal(reports.snapshot({date:initial.date}).work.items[0].description,'保留开发说明');await reports.action('save-week',{date:'2026-10-26',content:'保留人工周报'});
-  stage=2;currentTime=Date.parse('2026-10-28T18:00:00+08:00');await reports.action('collect');
-  assert.equal(reports.snapshot({date:'2026-10-28'}).work.items[0].badge,'已完成');assert.equal(reports.snapshot({date:'2026-10-28'}).work.items[0].completedAt,releasedAt);assert.equal(reports.snapshot({date:'2026-10-27'}).work.items[0].badge,'待发布');assert.equal(reports.snapshot({date:'2026-10-26'}).work.items[0].badge,'开发中');assert.equal((await reports.action('get-week',{date:'2026-10-28'})).content,'保留人工周报');
-  const week=await reports.action('generate-week',{date:'2026-10-28',force:true});assert.equal((week.content.match(/\*\*新增支付方式\*\*/g)||[]).length,1);assert.match(week.content,/已完成/);assert.match(week.content,/保留开发说明/);assert.equal(f.create().snapshot({date:'2026-10-27'}).work.items[0].badge,'待发布');
+  stage=1;currentTime=Date.parse('2026-10-27T18:00:00+08:00');await reports.action('collect');
+  const merged=reports.snapshot({date:'2026-10-27'}).work.items[0];assert.equal(merged.badge,'已发布');assert.equal(merged.completedAt,mergedAt);
+  assert.equal(reports.snapshot({date:'2026-10-26'}).work.items[0].badge,'开发中');assert.deepEqual(reports.snapshot({date:initial.date}).entries,initial.entries);assert.equal(reports.snapshot({date:initial.date}).work.items[0].description,'保留开发说明');await reports.action('save-week',{date:'2026-10-26',content:'保留人工周报'});
+  currentTime=Date.parse('2026-10-28T18:00:00+08:00');await reports.action('collect');
+  assert.equal(reports.snapshot({date:'2026-10-27'}).work.items[0].badge,'已发布');assert.equal(reports.snapshot({date:'2026-10-26'}).work.items[0].badge,'开发中');assert.equal(reports.snapshot({date:'2026-10-28'}).work.items.length,0);assert.equal((await reports.action('get-week',{date:'2026-10-28'})).content,'保留人工周报');
+  const week=await reports.action('generate-week',{date:'2026-10-28',force:true});assert.equal((week.content.match(/\*\*新增支付方式\*\*/g)||[]).length,1);assert.match(week.content,/已发布/);assert.doesNotMatch(week.content,/待发布|已完成/);assert.match(week.content,/保留开发说明/);assert.equal(f.create().snapshot({date:'2026-10-27'}).work.items[0].badge,'已发布');
 });
 
 test('work merging keeps planner and MR evidence intact through restart, recollection, editing and unmerge',async t=>{
@@ -346,21 +347,6 @@ test('oversized generated reports leave the previous draft readable',async t=>{
   assert.equal((await f.create().action('get-week',{date:'2026-10-26'})).content,'保留原草稿');
 });
 
-test('verified Jenkins scans retire legacy build facts only for the checked source and window, preserve edits and restore releases',async t=>{
-  const f=fixture(t);let items=[],failure=false,optionsSeen;
-  const source={job:'prod/pay',project:'ossv/pay',environment:'prod',target:'EKS',userIds:'cy'};
-  const old={source:'jenkins',sourceKey:'jenkins:https://jenkins.example.test/job/prod/job/pay/:42',title:'旧构建成功',project:'ossv/pay',date:'2026-10-26',status:'done',evidence:'https://jenkins.example.test/job/prod/job/pay/42/',sourceMeta:{buildNumber:42,completedAt:NOW-60000,release:false}};
-  const reports=createWorkReports({dataDir:f.dir,now:()=>NOW,readEnvironment:()=>({jenkinsUrl:'https://jenkins.example.test'}),gitlabStore:{load:()=>({url:'https://gitlab.example.test',token:'fixture'})},gitlabCollector:async()=>[],jenkinsCollector:async(_source,options)=>{optionsSeen=options;if(failure)throw Object.assign(Error('阶段读取失败'),{reportSafe:true});return items;}});t.after(()=>reports.close());
-  const project={host:'https://gitlab.example.test',projectId:7,project:'ossv/pay',path:'ossv/pay'};
-  await reports.action('settings',{jenkinsJobs:[source],gitlabProjects:[project],gitlabAuthors:'cy@example.test'});
-  items=[old];await reports.action('collect');let entry=reports.snapshot({date:old.date}).entries[0];await reports.action('save-entry',{...entry,title:'人工说明',included:false});
-  assert.equal(optionsSeen.connection.token,'fixture');assert.deepEqual(optionsSeen.gitlabProjects,[project]);assert.equal(typeof optionsSeen.gitlabFetchImpl,'function');assert.equal(optionsSeen.authors,'cy@example.test');assert.equal(optionsSeen.authorMode,'email');
-  items=[];failure=true;await reports.action('collect');assert.notEqual(reports.snapshot({date:old.date}).entries[0].sourceActive,false);
-  failure=false;await reports.action('collect');entry=reports.snapshot({date:old.date}).entries[0];assert.equal(entry.sourceActive,false);assert.equal(entry.title,'人工说明');
-  items=[{...old,title:'核实后的发布完成',sourceMeta:{...old.sourceMeta,release:true,rangeVerified:false}}];await reports.action('collect');entry=reports.snapshot({date:old.date}).entries[0];assert.equal(entry.sourceActive,true);assert.equal(entry.title,'人工说明');assert.equal(entry.included,false);assert.match(reports.snapshot().sources.find(s=>s.key.startsWith('jenkins:')).warning,/完整范围待核对/);
-  await reports.action('remove-entry',{id:entry.id});await reports.action('collect');assert.equal(reports.snapshot({date:old.date}).entries.length,0);
-});
-
 test('successful GitLab recollection retires old colleague merge commits and orphaned merge events',async t=>{
   const f=fixture(t),date='2026-10-26',host='https://gitlab.example.test',project='business/pay',mr={iid:119,title:'同事的支付功能',url:host+'/'+project+'/-/merge_requests/119',state:'merged',sourceBranch:'feat/colleague-pay',targetBranch:'main',mergedAt:NOW-60000},prefix='gitlab:'+host+':7:';
   const old=[{source:'gitlab',sourceKey:prefix+'a'.repeat(40),title:"Merge branch 'feat/colleague-pay' into 'main'",date,project,status:'done',sourceMeta:{projectId:7,sha:'a'.repeat(40),parentShas:['b'.repeat(40),'c'.repeat(40)],author:'CY',email:'cy@example.test',committedAt:NOW-60000,mrChecked:true,mergeRequests:[mr]}},{source:'gitlab',sourceKey:prefix+'mr:119:merged',title:mr.title,date,project,status:'done',sourceMeta:{projectId:7,event:'merged',committedAt:NOW-60000,mrChecked:true,mergeRequests:[mr]}}];
@@ -404,7 +390,7 @@ test('already-associated legacy MRs refresh lifecycle metadata without changing 
   await reports.action('settings',{gitlabProjects:[{host:'https://gitlab.example.test',projectId:77,project}],gitlabAuthors:'cy@example.test'});await reports.action('collect');
   const before=reports.snapshot({date});assert.equal(before.needsMrRefresh,true);assert.equal(before.work.items[0].badge,'待核对');
   await reports.action('save-work',{date,key:before.work.items[0].key,title:'人工整理的应用类型',description:'保留说明'});await reports.action('save-week',{date,content:'人工周报'});repair=true;
-  const after=await reports.action('prepare-day',{date});assert.equal(after.needsMrRefresh,false);assert.equal(after.entries.length,1);assert.equal(after.entries[0].title,'提交说明');assert.equal(after.entries[0].details,'原始正文');assert.equal(after.work.items[0].title,'人工整理的应用类型');assert.equal(after.work.items[0].badge,'待发布');assert.equal((await reports.action('get-week',{date})).content,'人工周报');
+  const after=await reports.action('prepare-day',{date});assert.equal(after.needsMrRefresh,false);assert.equal(after.entries.length,1);assert.equal(after.entries[0].title,'提交说明');assert.equal(after.entries[0].details,'原始正文');assert.equal(after.work.items[0].title,'人工整理的应用类型');assert.equal(after.work.items[0].badge,'已发布');assert.equal((await reports.action('get-week',{date})).content,'人工周报');
   await reports.action('prepare-day',{date});assert.equal(calls,2);assert.equal(f.create().snapshot({date}).needsMrRefresh,false);
 });
 
@@ -422,4 +408,25 @@ test('legacy association is atomic across sources and discards results after mod
   mode='defer';const pending=reports.action('prepare-day',{date:'2026-10-26'});await new Promise(setImmediate);assert.ok(finish);reports.setModuleEnabled(false);reports.setModuleEnabled(true);finish();
   // 关闭模块后不继续读取第二个来源，也不能落盘第一个来源的结果。
   await assert.rejects(pending,/取消/);assert.equal(fs.readFileSync(file,'utf8'),before);
+});
+
+test('a suggested group member can be split off or moved into another group without removing its records',async t=>{
+  const f=fixture(t),reports=f.create(),date='2026-10-26';
+  for(const [title,details] of [['修复会员缓存过期判断','处理临近过期时会员缓存永久有效'],['调整VIP播放缓存问题','修复会员缓存永久有效的边界'],['会员缓存过期边界补充','会员缓存永久有效问题回归'],['新增订单导出筛选条件','订单导出支持按渠道筛选'],['订单导出渠道筛选联调','订单导出按渠道筛选验证']])
+    await reports.action('save-entry',{date,title,details,status:'done'});
+  const before=reports.snapshot({date}),titles=key=>before.work.items.find(item=>item.key===key).title;
+  const cache=before.workMatches.items.find(match=>match.keys.length===3),orders=before.workMatches.items.find(match=>match.keys.length===2);
+  assert.ok(cache&&orders,'应先识别出缓存三项和订单两项两个待确认组');
+  const outsider=cache.keys.find(key=>titles(key)==='会员缓存过期边界补充');
+  await assert.rejects(reports.action('move-work-match',{date,id:cache.id,key:outsider,target:{type:'match',id:'0'.repeat(64)}}),/目标关联组已变化/);
+  const split=await reports.action('split-work-match',{date,id:cache.id,key:outsider});
+  assert.equal(split.work.items.length,5,'移出本组不删除工作');assert.deepEqual(split.entries,before.entries);
+  const remaining=split.workMatches.items.find(match=>match.keys.some(key=>titles(key)==='修复会员缓存过期判断'));
+  assert.equal(remaining.keys.length,2);assert.ok(!remaining.keys.includes(outsider));
+  const ordersNow=split.workMatches.items.find(match=>match.keys.some(key=>titles(key)==='新增订单导出筛选条件'));
+  const moved=await reports.action('move-work-match',{date,id:remaining.id,key:remaining.keys.find(key=>titles(key)==='调整VIP播放缓存问题'),target:{type:'match',id:ordersNow.id}});
+  const merged=moved.work.items.find(item=>item.groupId);assert.equal(merged.title,ordersNow.title);assert.equal(merged.entryIds.length,3);
+  assert.equal(moved.work.items.length,3);assert.deepEqual(moved.entries,before.entries,'来源记录保持不变');
+  assert.ok(!moved.workMatches.items.some(match=>match.keys.includes(merged.key)&&match.keys.some(key=>titles(key)==='修复会员缓存过期判断')),'移走的事项不再被提示回原组');
+  const restarted=f.create();assert.equal(restarted.snapshot({date}).work.items.length,3);
 });

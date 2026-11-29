@@ -3,6 +3,7 @@ import {showView} from './hooks-view.mjs';
 import {createReportGitlabView} from './report-gitlab-view.mjs';
 import {reportMarkdownHtml} from './report-markdown.mjs';
 import {createWeekHistoryView} from './report-week-history-view.mjs';
+import {createViewToggle,viewToggleHtml} from './report-view-toggle.mjs';
 
 export function createWorkReportsView(){
   const page=document.getElementById('reports-view'),content=document.getElementById('reports-content');if(!content)return;
@@ -16,9 +17,8 @@ export function createWorkReportsView(){
     <p id="report-error" class="ui-alert" role="alert" hidden></p><p id="report-feedback" class="report-note" role="status" hidden></p>
     <section id="report-daily" role="tabpanel" aria-labelledby="report-daily-tab"><div id="report-recent-days" class="report-recent-days" role="group" aria-label="最近7天"></div><div class="report-toolbar"><label>工作日期<input id="report-date" type="date" min="2000-01-01" max="2099-12-31"></label><div class="report-actions"><button id="report-repair-day" class="outline" hidden>重试关联</button><button id="report-collect" class="outline">采集当天</button><button id="report-merge" class="outline" disabled>合并同一事项</button><button id="report-preview-day" class="outline">预览日报</button></div></div><p id="report-day-summary" class="report-note"></p><details id="report-source-status" class="report-source-status"><summary id="report-source-summary">采集状态</summary><p id="report-source-range" class="report-note"></p><div id="report-sources" class="report-note"></div></details><section id="report-matches" class="report-matches" aria-labelledby="report-matches-heading" hidden><h2 id="report-matches-heading"></h2><p id="report-matches-note" class="report-note"></p><div id="report-match-list" class="report-match-list"></div><p id="report-matches-limit" class="report-note" hidden>本次检查或展示的关联数量已达上限，仍可能有未发现的重复事项，可继续手动核对。</p><div id="report-matches-actions" class="report-actions"></div></section><div id="report-list" class="report-list"></div></section>
     <section id="report-weekly" role="tabpanel" aria-labelledby="report-weekly-tab" hidden><div class="report-toolbar"><div class="report-week-range"><label>汇总开始日期<input id="report-week-start" type="date" min="2000-01-01" max="2099-12-31"></label><label>采集截止日期<input id="report-week-date" type="date" min="2000-01-01" max="2099-12-31"></label><button id="report-week-auto-range" class="outline" type="button">按历史自动确定</button></div><div class="report-actions"><button id="report-history-week" class="outline">历史周报</button><button id="report-generate" class="outline">生成基础周报</button><button id="report-generate-ai" class="primary" title="使用已配置的 AI，将基础周报按周报模板整理">AI 整理周报</button><button id="report-save-week" class="outline">保存草稿</button><button id="report-archive-week" class="outline">归档到 Obsidian</button></div></div><p class="report-note">先汇总每日工作生成基础周报，再用 AI 按你的模板整理。默认从上次周报截止日的下一天开始；历史中有测试稿或需要重写时，可修改开始日期，或在历史周报中选择“从这份之后汇总”。生成仅汇总已有工作记录。</p><div class="ui-card report-week-card"><p id="report-week-status" class="report-note">基础周报与 AI 周报分别保存，都可以编辑和归档。</p>
-      <div class="ui-tabs" role="tablist" aria-label="周报版本"><button id="report-week-base-tab" type="button" role="tab" aria-selected="true" aria-controls="report-week-preview report-week-source">基础周报</button><button id="report-week-ai-tab" type="button" role="tab" aria-selected="false" aria-controls="report-week-preview report-week-source" tabindex="-1" disabled>AI 周报</button></div>
-      <div class="ui-tabs" role="tablist" aria-label="周报显示方式"><button id="report-week-preview-tab" type="button" role="tab" aria-selected="true" aria-controls="report-week-preview">阅读预览</button><button id="report-week-source-tab" type="button" role="tab" aria-selected="false" aria-controls="report-week-source" tabindex="-1">Markdown 源码</button></div>
-      <article id="report-week-preview" class="report-markdown" role="tabpanel" aria-labelledby="report-week-preview-tab" tabindex="0"><p class="report-note">点击“生成基础周报”查看汇总结果。</p></article><div id="report-week-source" role="tabpanel" aria-labelledby="report-week-source-tab" hidden><textarea id="report-week-content" class="report-preview" aria-label="周报 Markdown 源码" placeholder="点击生成基础周报，连续汇总上次截止之后的工作记录。生成内容以已记录事实为依据，可在这里补充总结。"></textarea></div></div></section>
+      <div class="report-view-bar"><div class="ui-tabs" role="tablist" aria-label="周报版本"><button id="report-week-base-tab" type="button" role="tab" aria-selected="true" aria-controls="report-week-preview report-week-source">基础周报</button><button id="report-week-ai-tab" type="button" role="tab" aria-selected="false" aria-controls="report-week-preview report-week-source" tabindex="-1" disabled>AI 周报</button></div>${viewToggleHtml('report-week-view-toggle')}</div>
+      <article id="report-week-preview" class="report-markdown" tabindex="0"><p class="report-note">点击“生成基础周报”查看汇总结果。</p></article><div id="report-week-source" hidden><textarea id="report-week-content" class="report-preview" aria-label="周报 Markdown 源码" placeholder="点击生成基础周报，连续汇总上次截止之后的工作记录。生成内容以已记录事实为依据，可在这里补充总结。"></textarea></div></div></section>
     <dialog id="report-entry-dialog" class="ui-dialog" aria-labelledby="report-entry-heading"><form id="report-entry-form"><h2 id="report-entry-heading">记录工作</h2><div class="report-grid">${field('date','工作日期','date','required')}${field('project','所属项目','text','maxlength="100" placeholder="例如：用户中心"')}<label class="report-field report-wide">工作标题<input name="title" maxlength="200" required placeholder="例如：完成支付超时问题修复"></label><label class="report-field">状态<select name="status"><option value="done">已完成</option><option value="blocked">问题 / 阻塞</option><option value="planned">工作计划</option></select></label>${check('included','纳入日报与周报')}<label class="report-field report-wide">工作内容与成果<textarea name="details" maxlength="4000" rows="5" placeholder="粘贴处理结果、验证结论或需要跟进的问题。"></textarea></label><label class="report-field report-wide">来源 / 证据<input name="evidence" maxlength="2000" placeholder="提交编号、发版链接或相关说明"></label></div><p id="report-entry-error" class="ui-alert" role="alert" hidden></p><div class="report-dialog-actions"><button type="button" class="outline" data-close="entry-dialog">取消</button><button class="primary" type="submit">保存工作</button></div></form></dialog>
     <dialog id="report-work-dialog" class="ui-dialog" aria-labelledby="report-work-heading"><form id="report-work-form"><h2 id="report-work-heading">合并为同一事项</h2>
       <p class="report-note" id="report-work-hint">合并后日报只显示一项工作，原始来源保留，可随时解除合并。</p>
@@ -28,14 +28,14 @@ export function createWorkReportsView(){
       <label class="report-field report-wide">工作内容与结果<textarea name="description" maxlength="4000" rows="5"></textarea></label></div>
       <p id="report-work-error" class="ui-alert" role="alert" hidden></p><div class="report-dialog-actions"><button type="button" class="outline" data-close="work-dialog">取消</button><button type="submit" class="primary">确认合并</button></div>
     </form></dialog>
+    <dialog id="report-match-move-dialog" class="ui-dialog" aria-labelledby="report-match-move-heading"><form id="report-match-move-form"><h2 id="report-match-move-heading">关联到其他工作</h2><p id="report-match-move-note" class="report-note"></p><div id="report-match-move-list" class="report-match-move-list" role="group" aria-label="可关联的工作"></div><p id="report-match-move-error" class="ui-alert" role="alert" hidden></p><div class="report-dialog-actions"><button type="button" class="outline" data-close="match-move-dialog">取消</button><button type="submit" class="primary" disabled>关联</button></div></form></dialog>
     <dialog id="report-match-title-dialog" class="ui-dialog" aria-labelledby="report-match-title-heading"><form id="report-match-title-form"><h2 id="report-match-title-heading">修改组标题</h2><label class="report-field">组标题<input name="title" required maxlength="200"></label><p class="report-note">保存后立即更新组标题，确认合并时沿用。</p><p id="report-match-title-error" class="ui-alert" role="alert" hidden></p><div class="report-dialog-actions"><button type="button" class="outline" data-close="match-title-dialog">取消</button><button type="submit" class="primary">保存标题</button></div></form></dialog>
-    <dialog id="report-preview-dialog" class="ui-dialog" aria-labelledby="report-preview-heading"><h2 id="report-preview-heading">日报预览</h2><p class="report-note">按工作事项整理当天内容，归档只更新本应用管理的内容块。</p><div class="ui-tabs" role="tablist" aria-label="日报显示方式"><button id="report-day-preview-tab" type="button" role="tab" aria-selected="true" aria-controls="report-day-preview">阅读预览</button><button id="report-day-source-tab" type="button" role="tab" aria-selected="false" aria-controls="report-day-source" tabindex="-1">Markdown 源码</button></div><article id="report-day-preview" class="report-markdown" role="tabpanel" aria-labelledby="report-day-preview-tab" tabindex="0"></article><div id="report-day-source" role="tabpanel" aria-labelledby="report-day-source-tab" hidden><textarea id="report-day-content" class="report-preview" readonly aria-label="日报 Markdown 源码"></textarea></div><p id="report-preview-error" class="ui-alert" role="alert" hidden></p><div class="report-dialog-actions"><button class="outline" data-close="preview-dialog">关闭</button><button id="report-archive-day" class="primary">归档到 Obsidian</button></div></dialog>
+    <dialog id="report-preview-dialog" class="ui-dialog" aria-labelledby="report-preview-heading"><h2 id="report-preview-heading">日报预览</h2><p class="report-note">按工作事项整理当天内容，归档只更新本应用管理的内容块。</p><div class="report-view-bar">${viewToggleHtml('report-day-view-toggle')}</div><article id="report-day-preview" class="report-markdown" tabindex="0"></article><div id="report-day-source" hidden><textarea id="report-day-content" class="report-preview" readonly aria-label="日报 Markdown 源码"></textarea></div><p id="report-preview-error" class="ui-alert" role="alert" hidden></p><div class="report-dialog-actions"><button class="outline" data-close="preview-dialog">关闭</button><button id="report-archive-day" class="primary">归档到 Obsidian</button></div></dialog>
     <dialog id="report-settings-dialog" class="ui-dialog" aria-labelledby="report-settings-heading"><form id="report-settings-form" novalidate>
       <div class="report-settings-header"><h2 id="report-settings-heading">工作报告配置</h2><div class="ui-tabs" role="tablist" aria-label="报告配置分类">${[['sources','数据来源'],['automation','自动整理'],['archive','归档'],['template','周报模板']].map(([id,label],index)=>`<button type="button" id="report-settings-tab-${id}" role="tab" aria-selected="${index===0}" aria-controls="report-settings-panel-${id}" tabindex="${index===0?0:-1}">${label}</button>`).join('')}</div></div>
       <div id="report-settings-body" class="report-settings-body">
         <section id="report-settings-panel-sources" role="tabpanel" aria-labelledby="report-settings-tab-sources">
           <section id="report-gitlab-settings" class="report-settings-section"></section>
-          <details id="report-jenkins-source" class="report-settings-section report-settings-extra"><summary>Jenkins 来源 <span class="report-note">生产发布与 MR</span></summary><div class="report-toolbar"><p class="report-note">按发布阶段完成时间记录指定账号的生产发布，读取实际版本涉及的 MR 与提交。项目名需对应已选 GitLab 仓库；请添加实际使用的 EKS 任务，旧服务器任务不会自动涵盖 EKS。</p><button type="button" id="report-add-job" class="outline">＋ 添加任务</button></div><div id="report-jenkins-jobs"></div></details>
         </section>
         <section id="report-settings-panel-automation" role="tabpanel" aria-labelledby="report-settings-tab-automation" hidden><h3>记录与自动整理</h3><div class="report-grid">${check('syncPlanner','归入日程备忘中已完成的工作待办')}${check('autoCollect','按间隔持续采集已配置的数据来源')}${field('intervalMinutes','自动整理间隔（分钟）','number','min="5" max="1440" required')}${field('lookbackDays','自动采集回溯天数','number','min="1" max="90" required')}</div><p class="report-note">工作报告开启时，每天北京时间 12:00 后自动补采昨天尚未完整采集的日报，成功后不重复采集；此规则不受周期采集开关影响。应用退出或休眠期间暂停，重新启动或唤醒后检查。</p><p class="report-note">数据工单和聊天记录不会自动采集，数据修复等工作可手工新增或完成工作待办。个人待办和周期性提醒不进入报告。手动采集只更新所选日期；自动采集按回溯范围补查，休眠或退出时暂停。</p></section>
         <section id="report-settings-panel-archive" role="tabpanel" aria-labelledby="report-settings-tab-archive" hidden><h3>Obsidian 归档</h3><label class="report-field">报告目录（笔记库内已有目录）<span class="report-inline-input"><input name="archiveDir" placeholder="/workspace/note/Dd work report"><button type="button" id="report-pick-archive" class="outline">选择</button></span></label><div class="report-grid">${field('dailyDir','日报子目录','text','required')}${field('weeklyDir','周报子目录','text','required')}${check('autoArchive','自动归档有变化的日报')}${check('autoWeekly','自动生成上一完整周的周报')}</div><p class="report-note">同时开启两项自动设置时，也会归档上一周周报。手工编辑的草稿不会自动重新生成；笔记中的报告内容被修改时会停止覆盖并提示。</p></section>
@@ -45,7 +45,7 @@ export function createWorkReportsView(){
     </form></dialog>`;
   $('date').value=$('week-date').value=today();let data,editing=null,workDialog=null,editingMatchTitle=null,week=null,weekStart='',weekDate=today(),weekKind='base',weekDirty=false,weekDatePinned=false,weekStartPinned=false,weekLoad=0,loading=false,working=false;
   async function request(name,value){const response=await window.whale.reports(name,value);if(response?.error)throw Error(response.error);return response.value;}
-  createWeekHistoryView({container:content,request,onContinue:continueWeek,onRemove:removeWeek});
+  createWeekHistoryView({container:content,request,onContinue:continueWeek,onRemove:removeWeek,onReplace:replaceAiWeek});
   function message(text,error=false,target){const node=target||$(error?'error':'feedback');node.textContent=text;node.hidden=!text;}
   async function run(button,work,target){if(working)return;working=true;button.disabled=true;message('',true,target);try{await work();}catch(error){message(error.message,true,target);}finally{working=false;button.disabled=false;$('collect').disabled=Boolean(data?.busy);}}
   let settingsBaseline='';
@@ -82,8 +82,8 @@ export function createWorkReportsView(){
   function rawEntry(entry){
     const card=el('article','ui-card report-entry');card.dataset.included=String(entry.included&&entry.sourceActive);card.dataset.entryId=entry.id;
     const head=el('div','report-entry-head'),copy=el('div'),meta=el('div','report-meta');
-    const labels={manual:'手工记录',planner:'日程备忘',git:'Git 提交',gitlab:entry.sourceMeta?.event==='merged'?'MR 合并':'GitLab 提交',jenkins:'Jenkins'};
-    const state=entry.status==='blocked'?'待解决':entry.status==='planned'?'计划':entry.source==='jenkins'?'发布记录':entry.sourceMeta?.event==='merged'?'合并 '+(entry.sourceMeta.mergeRequests?.[0]?.targetBranch||'目标分支'):['git','gitlab'].includes(entry.source)?'代码提交':'已完成';
+    const labels={manual:'手工记录',planner:'日程备忘',git:'Git 提交',gitlab:entry.sourceMeta?.event==='merged'?'MR 合并':'GitLab 提交'};
+    const state=entry.status==='blocked'?'待解决':entry.status==='planned'?'计划':entry.sourceMeta?.event==='merged'?'合并 '+(entry.sourceMeta.mergeRequests?.[0]?.targetBranch||'目标分支'):['git','gitlab'].includes(entry.source)?'代码提交':'已完成';
     for(const value of [entry.project,labels[entry.source],state])meta.append(el('span','',value));
     copy.append(meta,el('h3','',entry.title));if(entry.details)copy.append(el('p','report-note',entry.details));if(entry.evidence)copy.append(el('p','report-note',entry.evidence));
     const actions=el('div','report-actions');actions.append(button('编辑',async()=>openEntry(entry)),button(entry.included?'排除':'纳入',async()=>{await request('set-entry-included',{id:entry.id,included:!entry.included});await load();}),
@@ -95,7 +95,7 @@ export function createWorkReportsView(){
     const details=el('details','report-work-evidence');details.dataset.reportDetail=JSON.stringify([data.date,key]);details.open=expanded.has(details.dataset.reportDetail);details.append(el('summary','',label));return details;
   }
   function sourceReference(entry,compact=false){
-    const name=entry.sourceMeta?.event==='merged'?'MR 合并':{planner:'日程备忘',gitlab:'GitLab 提交',git:'Git 提交',jenkins:'发布记录',manual:'手工记录'}[entry.source]||'来源记录';
+    const name=entry.sourceMeta?.event==='merged'?'MR 合并':{planner:'日程备忘',gitlab:'GitLab 提交',git:'Git 提交',manual:'手工记录'}[entry.source]||'来源记录';
     const reference=el('span','report-source-reference'),trigger=el('button','text-button report-source-trigger',compact?name:name+' · '+entry.title),popup=el('div','report-source-popup');
     if(entry.source==='planner'){reference.classList.add('report-planner-reference');trigger.classList.add('report-planner-trigger');popup.classList.add('report-planner-popup');}
     trigger.type='button';trigger.setAttribute('aria-haspopup','dialog');popup.setAttribute('role','dialog');popup.setAttribute('aria-label',name+'详情');
@@ -119,7 +119,7 @@ export function createWorkReportsView(){
     card.addEventListener('toggle',()=>{if(card.open&&document.activeElement===card.firstElementChild)card.scrollIntoView({block:'nearest'});});
     body.append(el('p','report-note','记录日期：'+entry.date),rawEntry(entry));card.append(body);return card;
   }
-  function workCard(item,entries,expanded,paired=false){
+  function workCard(item,entries,expanded,match=null){const paired=Boolean(match);
     const card=el('article','ui-card report-work-card'),heading=el('div','report-work-heading'),meta=el('div','report-work-meta');card.dataset.status=item.status;
     const own=entries.filter(entry=>item.entryIds.includes(entry.id)),planner=own.filter(entry=>entry.source==='planner'),sources=own.filter(entry=>entry.source!=='planner');
     // 单条记录可直接编辑；自动汇总和合并事项只修改报告层的标题、说明。
@@ -133,7 +133,7 @@ export function createWorkReportsView(){
     const mrUrls=new Set(item.memberKeys.filter(key=>key.startsWith('mr:')).map(key=>key.slice(3)));
     const mrs=item.mr?[item.mr]:[...new Map(own.flatMap(entry=>entry.sourceMeta?.mergeRequests||[]).filter(mr=>!mrUrls.size||mrUrls.has(mr.url)).map(mr=>[mr.url,mr])).values()];
     if(mrs.length)meta.append(el('span','report-work-mrs','MR '+mrs.map(mr=>'!'+mr.iid).join('、')));
-    for(const [source,label] of [['gitlab','GitLab 提交'],['git','Git 提交'],['jenkins','发布记录'],['manual','手工记录']]){
+    for(const [source,label] of [['gitlab','GitLab 提交'],['git','Git 提交'],['manual','手工记录']]){
       const count=own.filter(entry=>entry.source===source&&entry.sourceMeta?.event!=='merged').length;if(count)meta.append(el('span','',label+' '+count+' 条'));
     }
     const merges=own.filter(entry=>entry.sourceMeta?.event==='merged').length;if(merges)meta.append(el('span','','MR 合并 '+merges+' 条'));
@@ -154,13 +154,15 @@ export function createWorkReportsView(){
     else for(const entry of sources)details.append(sourceReference(entry));
     if(sources.length||item.releases.length||item.warnings.length||item.conflictingGroups?.length)card.append(details);
     const actions=el('div','report-work-controls');
-    const remove=button('移除',async()=>{
+    const remove=button(paired?'移除工作':'移除',async()=>{
       if(await confirmAction({owner:page,title:'移除这项工作？',message:`将移除“${item.title}”及当前包含的 ${item.entryIds.length} 条来源记录。这些记录不会因重新采集恢复。`,confirmLabel:'移除工作',danger:true})){
         await request('remove-work',{date:item.date,key:item.key});await load();message('已移除这项工作。');
       }
     },'text-button ui-danger-action');
     remove.disabled=(data.work?.items||[]).some(other=>other.key!==item.key&&other.entryIds.some(id=>item.entryIds.includes(id)));
     if(remove.disabled)remove.title='这项工作与其他工作共用来源，请先在来源记录中核对';
+    // 在待确认组里只调整归组：移出本组不影响报告；关联到其他组或工作会直接合并。
+    if(paired)actions.append(button('移出本组',async()=>{await request('split-work-match',{date:item.date,id:match.id,key:item.key});await load();message('已移出本组，这项工作仍保留在报告中。');},'text-button'),button('关联到…',async()=>openMatchMove(match,item),'text-button'));
     actions.append(remove);
     if(item.groupId)actions.append(button(item.editOnly?'还原修改':'解除合并',async()=>unmergeWork(item.date,item.groupId,null,item.editOnly),'text-button'));
     else if(item.legacyLinkIds?.length)actions.append(button('解除合并',async()=>unmergeWork(item.date,null,item.key),'text-button'));
@@ -183,7 +185,7 @@ export function createWorkReportsView(){
       titleGroup.append(el('span','report-match-title',match.title),edit);title.append(el('span','report-match-label','待确认关联'),titleGroup);heading.append(title,el('span','report-match-reason',match.reason));
       toggle.append(el('span','report-match-expand','展开对比'),el('span','report-match-collapse','收起对比'));summary.append(heading,toggle);
       const entries=data.entries.filter(entry=>entry.sourceActive!==false);
-      for(const key of match.keys){const item=data.work.items.find(item=>item.key===key);if(item)grid.append(workCard(item,entries,expanded,true));}
+      for(const key of match.keys){const item=data.work.items.find(item=>item.key===key);if(item)grid.append(workCard(item,entries,expanded,match));}
       const footer=el('div','report-match-footer'),actions=el('div','report-actions');
       footer.append(actions);body.append(grid,footer);card.append(summary,body);
       actions.append(button('确认合并',async()=>{await request('accept-work-match',{date,id:match.id});await load();message('已合并为一项工作，可在事项卡片上编辑或解除合并。');},'primary'),
@@ -205,11 +207,11 @@ export function createWorkReportsView(){
     const failed=data.sources.filter(s=>s.error).length,warnings=data.sources.filter(s=>s.warning).length;
     $('source-status').hidden=!data.sources.length;$('source-summary').textContent=`采集状态 · ${data.sources.length} 个来源${failed?' · '+failed+' 个失败':''}${warnings?' · '+warnings+' 个提醒':''}`;
     const collectedDay=data.sources[0]?.date;
-    $('collect').textContent=data.collected||data.entries.some(entry=>['git','gitlab','jenkins'].includes(entry.source))||data.sources.some(source=>source.date===data.date&&!source.error)?'更新当天':'采集当天';
+    $('collect').textContent=data.collected||data.entries.some(entry=>['git','gitlab'].includes(entry.source))||data.sources.some(source=>source.date===data.date&&!source.error)?'更新当天':'采集当天';
     $('source-range').textContent=collectedDay?`以下为 ${collectedDay} 的采集结果，仅更新该日数据；读取条数不代表工作事项数。`:`以下为最近一次回溯采集的结果（${data.settings.lookbackDays} 天），不代表所选日期的工作数量。`;
     $('sources').replaceChildren();
-    for(const source of data.sources){const row=el('div','report-source-result');row.append(el('span','',source.key.startsWith('jenkins:')?'Jenkins':'GitLab'),el('span','',source.project),el('span','',source.error||source.warning||'读取 '+source.count+' 条'));$('sources').append(row);}
-    if(!entries.length){const empty=el('div','ui-card report-empty');empty.append(el('h2','','这一天还没有工作记录'),el('p','report-note','记录完成的工作，或在配置中接入日程、GitLab 与 Jenkins。'));list.append(empty);return;}
+    for(const source of data.sources){const row=el('div','report-source-result');row.append(el('span','','GitLab'),el('span','',source.project),el('span','',source.error||source.warning||'读取 '+source.count+' 条'));$('sources').append(row);}
+    if(!entries.length){const empty=el('div','ui-card report-empty');empty.append(el('h2','','这一天还没有工作记录'),el('p','report-note','记录完成的工作，或在配置中接入日程与 GitLab。'));list.append(empty);return;}
     const matchedKeys=new Set((data.workMatches?.items||[]).flatMap(match=>match.keys));
     const sections=[['今日工作',i=>i.status==='done'],['问题与风险',i=>i.status==='blocked'],['工作计划',i=>i.status==='planned']];
     for(const [title,accept] of sections){
@@ -252,6 +254,24 @@ export function createWorkReportsView(){
       await request('unmerge-work',{date,id,key});await load();message(restore?'已恢复来源中的工作标题和说明。':'已解除合并。可点击顶部“合并同一事项”重新合并，或“重新检查已忽略的关联”恢复提醒。');
     }
   }
+  let moving=null;
+  function openMatchMove(match,item){
+    const groups=(data.workMatches?.items||[]).filter(other=>other.id!==match.id&&!other.keys.includes(item.key));
+    const works=data.work.items.filter(other=>other.status==='done'&&!match.keys.includes(other.key));
+    if(!groups.length&&!works.length)throw Error('当天没有其他可关联的已完成工作');
+    moving={date:data.date,id:match.id,key:item.key,target:null};const list=$('match-move-list'),submit=$('match-move-form').querySelector('[type="submit"]');
+    const choice=(target,title,detail)=>{const node=el('button','ui-choice');node.type='button';node.setAttribute('aria-pressed','false');node.append(el('strong','',title),el('span','report-note',detail));
+      node.addEventListener('click',()=>{moving.target=target;for(const other of list.querySelectorAll('.ui-choice'))other.setAttribute('aria-pressed',String(other===node));submit.disabled=false;});return node;};
+    const section=(heading,nodes)=>nodes.length?[el('h3','report-match-move-heading',heading),...nodes]:[];
+    list.replaceChildren(...section('待确认的其他组',groups.map(group=>choice({type:'match',id:group.id},group.title,`${group.keys.length} 项 · 关联后一起合并`))),
+      ...section('其他工作',works.map(work=>choice({type:'work',key:work.key},work.title,[work.project,work.badge].filter(Boolean).join(' · ')))));
+    $('match-move-note').textContent=`将“${item.title}”移出当前组，并与所选工作合并为一项；原始来源保留，可随时解除合并。`;
+    submit.disabled=true;message('',true,$('match-move-error'));$('match-move-dialog').showModal();
+  }
+  $('match-move-form').addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;void run(form.querySelector('[type="submit"]'),async()=>{
+    if(!moving?.target)throw Error('请选择要关联的工作');
+    await request('move-work-match',moving);$('match-move-dialog').close();await load();message('已关联并合并为一项工作，可在事项卡片上解除合并。');
+  },$('match-move-error'));});
   function workChoices(){return data.work.items.filter(item=>item.status==='done');}
   function copyWorkContent(){
     const form=$('work-form'),item=workChoices().find(item=>item.key===form.elements.copy.value);if(!item)return;
@@ -299,23 +319,16 @@ export function createWorkReportsView(){
   $('repair-day').addEventListener('click',()=>{associationAttempts.delete($('date').value);associationErrors.delete($('date').value);void load();});
   $('collect').addEventListener('click',()=>run($('collect'),async()=>{const date=$('date').value;await request('collect',{date});await load();const failed=data.sources.filter(source=>source.error).length;message(failed?`${date} 采集结束，${failed} 个来源未成功，请展开采集状态查看。`:`采集完成：${date}，已更新当天数据。`);}));
   // 阅读页的 HTML 只用于展示；归档仍由后端按日期生成 Markdown，不能回写预览标签。
-  function showDayPreviewTab(name){
-    $('day-preview').hidden=name!=='preview';$('day-source').hidden=name!=='source';
-    for(const tab of ['preview','source']){const active=tab===name;$('day-'+tab+'-tab').setAttribute('aria-selected',String(active));$('day-'+tab+'-tab').tabIndex=active?0:-1;}
-  }
-  for(const name of ['preview','source']){const tab=$('day-'+name+'-tab');tab.addEventListener('click',()=>showDayPreviewTab(name));tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const next=event.key==='Home'?'preview':event.key==='End'?'source':name==='preview'?'source':'preview';showDayPreviewTab(next);$('day-'+next+'-tab').focus();});}
-  $('preview-day').addEventListener('click',()=>run($('preview-day'),async()=>{const result=await request('preview-day',{date:$('date').value});$('day-content').value=result.content;$('day-preview').innerHTML=reportMarkdownHtml(result.content);showDayPreviewTab('preview');$('day-preview').scrollTop=$('day-content').scrollTop=0;$('preview-heading').textContent='日报 · '+result.date;$('preview-dialog').dataset.date=result.date;message('',true,$('preview-error'));$('preview-dialog').showModal();}));
+  const dayView=createViewToggle({button:$('day-view-toggle'),preview:$('day-preview'),source:$('day-source')});
+  $('preview-day').addEventListener('click',()=>run($('preview-day'),async()=>{const result=await request('preview-day',{date:$('date').value});$('day-content').value=result.content;$('day-preview').innerHTML=reportMarkdownHtml(result.content);dayView.show('preview');$('day-preview').scrollTop=$('day-content').scrollTop=0;$('preview-heading').textContent='日报 · '+result.date;$('preview-dialog').dataset.date=result.date;message('',true,$('preview-error'));$('preview-dialog').showModal();}));
   $('archive-day').addEventListener('click',()=>run($('archive-day'),async()=>{const result=await request('archive-day',{date:$('preview-dialog').dataset.date});$('preview-dialog').close();message('日报已归档：'+result.path);},$('preview-error')));
   function showTab(name){for(const tab of ['daily','weekly']){const selected=tab===name;$(tab).hidden=!selected;$(tab+'-tab').setAttribute('aria-selected',String(selected));$(tab+'-tab').tabIndex=selected?0:-1;}if(name==='weekly'&&!weekDirty&&!working){if(!weekDatePinned)$('week-date').value=today();void loadWeek();}}
   for(const name of ['daily','weekly']){$(name+'-tab').addEventListener('click',()=>showTab(name));$(name+'-tab').addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight'].includes(event.key)){event.preventDefault();const next=name==='daily'?'weekly':'daily';showTab(next);$(next+'-tab').focus();}});}
-  function showWeekPreviewTab(name){
-    if(name==='preview'){
-      const markdown=$('week-content').value;
-      if(markdown.trim())$('week-preview').innerHTML=reportMarkdownHtml(markdown);else $('week-preview').replaceChildren(el('p','report-note','点击“生成基础周报”查看汇总结果。'));
-    }
-    for(const tab of ['preview','source']){const active=tab===name;$('week-'+tab).hidden=!active;$('week-'+tab+'-tab').setAttribute('aria-selected',String(active));$('week-'+tab+'-tab').tabIndex=active?0:-1;}
-  }
-  for(const name of ['preview','source']){const tab=$('week-'+name+'-tab');tab.addEventListener('click',()=>showWeekPreviewTab(name));tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const next=event.key==='Home'?'preview':event.key==='End'?'source':name==='preview'?'source':'preview';showWeekPreviewTab(next);$('week-'+next+'-tab').focus();});}
+  // 切回阅读时按当前源码重新渲染，未保存的编辑也能立即预览。
+  const weekView=createViewToggle({button:$('week-view-toggle'),preview:$('week-preview'),source:$('week-source'),onPreview(){
+    const markdown=$('week-content').value;
+    if(markdown.trim())$('week-preview').innerHTML=reportMarkdownHtml(markdown);else $('week-preview').replaceChildren(el('p','report-note','点击“生成基础周报”查看汇总结果。'));
+  }});
   const weekLabel=()=>weekKind==='ai'?'AI 周报':'基础周报';
   function displayWeek(result,date,kind=weekKind){
     ++weekLoad;week=result;weekStart=result.start;weekDate=date;weekKind=kind==='ai'&&week.aiDraft?'ai':'base';
@@ -323,7 +336,7 @@ export function createWorkReportsView(){
     $('week-start').value=weekStart;$('week-date').value=date;$('week-content').value=draft.content;weekDirty=false;
     for(const name of ['base','ai']){const tab=$('week-'+name+'-tab'),active=weekKind===name;tab.setAttribute('aria-selected',String(active));tab.tabIndex=active?0:-1;tab.disabled=name==='ai'&&!week.aiDraft;}
     $('week-status').textContent=`${week.start} ～ ${week.end} · ${weekLabel()} · ${draft.edited?'已手工编辑':draft.content?'已生成':'尚未生成'}${weekKind==='ai'&&week.aiStale?' · 基础周报、模板或整理规则已更新，可重新用 AI 整理':''}`;
-    showWeekPreviewTab('preview');$('week-preview').scrollTop=$('week-content').scrollTop=0;
+    weekView.show('preview');$('week-preview').scrollTop=$('week-content').scrollTop=0;
   }
   async function loadWeek(){const ticket=++weekLoad,date=$('week-date').value||today(),start=$('week-start').value;week=null;$('week-content').readOnly=true;message('',true);try{if(date>today())throw Error('未来日期尚无采集数据，请选择今天或之前的日期');const result=await request('get-week',weekStartPinned?{start,end:date}:{date,continuous:true});if(ticket===weekLoad)displayWeek(result,date,result.aiDraft?'ai':'base');}catch(error){if(ticket===weekLoad)message(error.message,true);}finally{if(ticket===weekLoad||week)$('week-content').readOnly=false;}}
   function currentPeriod(){if(!week||week.start!==$('week-start').value||week.end!==$('week-date').value)throw Error('请先选择有效范围并等待周报加载完成后重试');return {start:week.start,end:week.end};}
@@ -348,6 +361,21 @@ export function createWorkReportsView(){
       if(same){weekDirty=false;weekStartPinned=false;}
       if(!weekDirty&&!weekStartPinned)await loadWeek();
       message('周报草稿已删除。');return true;
+    }finally{working=false;}
+  }
+  async function replaceAiWeek(report){
+    if(working)throw Error('正在处理周报，请稍后再试');
+    const same=week?.start===report.start&&week?.end===report.end,editingAi=same&&weekDirty&&weekKind==='ai';working=true;
+    try{
+      if(editingAi&&!await confirmAction({owner:page,title:'替换 AI 周报？',message:'周报编辑页中这份 AI 周报有未保存的修改，替换后这些修改会丢失。',confirmLabel:'替换',danger:true}))return false;
+      await request('replace-ai-week',{id:report.id,revision:report.revision});
+      if(same){
+        const result=await request('get-week',{start:report.start,end:report.end});
+        // 正在编辑基础周报时只更新 AI 版本信息，不丢弃基础稿的输入。
+        if(weekDirty&&weekKind==='base'){week.aiDraft=result.aiDraft;week.aiStale=result.aiStale;$('week-ai-tab').disabled=false;}
+        else displayWeek(result,weekDate,'ai');
+      }
+      message('AI 周报已替换。');return true;
     }finally{working=false;}
   }
   for(const name of ['base','ai']){
@@ -381,27 +409,19 @@ export function createWorkReportsView(){
   async function saveWeek(){const result=await request('save-week',{...currentPeriod(),variant:weekKind,content:$('week-content').value});displayWeek(result,result.end);}
   $('save-week').addEventListener('click',()=>run($('save-week'),async()=>{await saveWeek();message(weekLabel()+'草稿已保存。');}));
   $('archive-week').addEventListener('click',()=>run($('archive-week'),async()=>{if(weekDirty)await saveWeek();const result=await request('archive-week',{...currentPeriod(),variant:weekKind});message(weekLabel()+'已归档：'+result.path);}));
-  function sourceRow(value={}){
-    const row=el('div','report-source-row');row.dataset.kind='job';
-    row.innerHTML=`<div class="report-grid">${field('project','GitLab 业务仓库路径','text','required maxlength="100" placeholder="例如：ossv/d-ossv-pay"')}${field('job','Jenkins 任务路径','text','required placeholder="文件夹/任务名"')}<label class="report-field">环境<select name="environment"><option value="prod">生产（prod）</option></select></label>${field('target','发布目标','text','placeholder="例如：EKS"')}${field('repositoryAliases','历史仓库路径（可选）','text','maxlength="2000" placeholder="仓库改名时填写旧 group/repository，逗号分隔"')}<label class="report-field report-wide">只采集这些发布人账号<input name="userIds" required placeholder="Jenkins userId，逗号分隔"></label></div><p class="report-note">自动核验部署阶段；构建成功、代码提交时间和 MR 合并时间均不代替发布时间。</p>`;
-    for(const input of row.querySelectorAll('[name]'))input.value=value[input.name]||(input.name==='environment'?'prod':'');
-    const remove=el('button','text-button ui-danger-action','移除此来源');remove.type='button';remove.addEventListener('click',()=>{row.remove();settingsState();});row.append(remove);$('jenkins-jobs').append(row);
-  }
-  $('add-job').addEventListener('click',()=>{sourceRow();settingsState();});
   $('pick-archive').addEventListener('click',()=>run($('pick-archive'),async()=>{const result=await request('pick-directory');if(result.path){$('settings-form').elements.archiveDir.value=result.path;settingsState();}},$('settings-error')));
   $('open-settings').addEventListener('click',()=>run($('open-settings'),async()=>{
     await load();if(!data)return;const form=$('settings-form');
     for(const name of ['syncPlanner','autoCollect','autoArchive','autoWeekly'])form.elements[name].checked=data.settings[name];
     for(const name of ['intervalMinutes','lookbackDays','archiveDir','dailyDir','weeklyDir','weeklyTemplate','aiWeeklyTemplate'])form.elements[name].value=data.settings[name];
     gitlab.open(data);
-    $('jenkins-jobs').replaceChildren();data.settings.jenkinsJobs.forEach(row=>sourceRow(row));$('jenkins-source').open=data.settings.jenkinsJobs.length>0;showSettingsTab('sources');settingsBaseline=settingsSignature();settingsState();message('',true,$('settings-error'));$('settings-dialog').showModal();
+    showSettingsTab('sources');settingsBaseline=settingsSignature();settingsState();message('',true,$('settings-error'));$('settings-dialog').showModal();
   }));
   $('settings-form').addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget,invalid=[...form.elements].find(input=>input.willValidate&&!input.validity.valid);if(invalid){invalid.reportValidity();return;}void run(form.querySelector('[type="submit"]'),async()=>{
     const value={};for(const name of ['syncPlanner','autoCollect','autoArchive','autoWeekly'])value[name]=form.elements[name].checked;
     for(const name of ['intervalMinutes','lookbackDays'])value[name]=Number(form.elements[name].value);
     for(const name of ['archiveDir','dailyDir','weeklyDir','weeklyTemplate','aiWeeklyTemplate'])value[name]=form.elements[name].value;
-    const readRows=kind=>[...form.querySelectorAll(`[data-kind="${kind}"]`)].map(row=>Object.fromEntries([...row.querySelectorAll('[name]')].map(input=>[input.name,input.type==='checkbox'?input.checked:input.value])));
-    value.repositories=[];value.jenkinsJobs=readRows('job');Object.assign(value,gitlab.settings());await request('settings',value);$('settings-dialog').close();await load();if(week&&!weekDirty){const result=await request('get-week',currentPeriod());displayWeek(result,weekDate);}message('报告配置已保存。');
+    value.repositories=[];Object.assign(value,gitlab.settings());await request('settings',value);$('settings-dialog').close();await load();if(week&&!weekDirty){const result=await request('get-week',currentPeriod());displayWeek(result,weekDate);}message('报告配置已保存。');
   },$('settings-error'));});
   document.addEventListener('whale-view-changed',()=>{if(page.hidden){for(const dialog of page.querySelectorAll('dialog[open]'))dialog.close();}else void load();});
   document.addEventListener('whale-show-report-day',event=>{

@@ -1,6 +1,6 @@
 'use strict';
 const {dateKey,gitlabUrl}=require('./model.cjs');
-const {mrReference,featureBranch,mergeProgress,createLifecycle}=require('./work-lifecycle.cjs');
+const {mrReference,featureBranch,mergeProgress,releaseMerge,testingMerge,createLifecycle}=require('./work-lifecycle.cjs');
 const {authorFilter,isMergeCommit}=require('./commit-authorship.cjs');
 const safe=message=>Object.assign(Error(message),{reportSafe:true});
 function positive(value,label){if(!Number.isSafeInteger(value)||value<1)throw safe('无效的 GitLab '+label);return value;}
@@ -40,14 +40,21 @@ function createGitlabClient({url,token,fetchImpl=fetch,signal}={}){
     commitBranches(projectId,sha,page=1){positive(projectId,'项目');if(!/^[0-9a-f]{40,64}$/.test(sha))throw safe('无效的 GitLab 提交');return list(`projects/${projectId}/repository/commits/${sha}/refs`,{page,type:'branch'},100);}
   };
 }
-async function collectGitlab(source,{since,until,signal,connection,authors,authorMode='email',authorNames,trackedEntries=[],fetchImpl=fetch}={}){
+async function collectGitlab(source,{since,until,signal,connection,authors,authorMode='email',authorNames,trackedEntries=[],fetchImpl=fetch,now=Date.now}={}){
   if(!connection||gitlabUrl(connection.url)!==gitlabUrl(source.host))throw safe('GitLab 来源与当前连接的实例地址不一致，请重新选择项目');
   const {matches:matchesAuthor}=authorFilter({authors,authorMode,authorNames});
   let requests=0;
   const boundedFetch=(url,options)=>{if(++requests>400)throw safe('GitLab 提交与 MR 关联查询超过 400 次，请缩短回溯范围');return (fetchImpl||fetch)(url,options);};
   const client=createGitlabClient({...connection,fetchImpl:boundedFetch,signal}),result=[],seen=new Set();let scanned=0;
   const repositoryUrl=gitlabUrl(source.host)+'/'+(source.path||source.project).split('/').map(encodeURIComponent).join('/');
+  async function branchRefs(sha){
+    const refs=[];for(let page=1;page<=3;page++){const response=await client.commitBranches(source.projectId,sha,page);refs.push(...response.items);if(refs.length>200)throw safe('提交分支关联超过 200 项，未保存不完整结果');if(!response.hasMore)break;if(page===3)throw safe('提交分支关联分页不完整');}
+    if(refs.some(ref=>ref?.type!=='branch'||typeof ref.name!=='string'))throw safe('GitLab 返回的提交分支格式无效');
+    return refs;
+  }
   async function associate(){
+    // 已记录的“进入 main”时间沿用最早一次，避免每次采集把发布日期往后推。
+    const mainSeen=new Map();for(const old of trackedEntries){const meta=old.sourceMeta||{};if(old.source==='gitlab'&&meta.projectId===source.projectId&&typeof meta.sha==='string'&&Number.isFinite(meta.mainSeenAt))mainSeen.set(meta.sha,Math.min(mainSeen.get(meta.sha)??Infinity,meta.mainSeenAt));}
     // 超出提交回溯窗口的未完成功能仍跟踪一个已有提交；不扩大作者或仓库范围。
     const lifecycle=createLifecycle(trackedEntries),tracked=new Map(),prefix=`gitlab:${gitlabUrl(source.host)}:${source.projectId}:`;
     for(const old of [...trackedEntries].sort((a,b)=>(b.sourceMeta?.committedAt||0)-(a.sourceMeta?.committedAt||0))){
@@ -81,15 +88,17 @@ async function collectGitlab(source,{since,until,signal,connection,authors,autho
         if(page===3)throw safe('GitLab 提交关联 MR 分页不完整');
       }
       entry.sourceMeta.mergeRequests=[...mrs.values()];entry.sourceMeta.mrChecked=true;entry.sourceMeta.mrLifecycleChecked=true;entry.sourceMeta.repositoryUrl=repositoryUrl;
-      delete entry.sourceMeta.featureBranch;
+      delete entry.sourceMeta.featureBranch;delete entry.sourceMeta.mainSeenAt;
+      // 功能分支只有 test/uat MR，代码却经其他途径（如整批合并本地 main）进入 main 时，以 main 包含该提交作为发布依据。
+      const linked=[...mrs.values()];
+      if(linked.some(testingMerge)&&!linked.some(releaseMerge)&&(await branchRefs(entry.sourceMeta.sha)).some(ref=>ref.name==='main'))entry.sourceMeta.mainSeenAt=mainSeen.get(entry.sourceMeta.sha)??now();
       const mrBranches=new Set([...mrs.values()].map(mr=>mr.sourceBranch));
       if(mrBranches.size===1){
         const [branch]=mrBranches;
         if(featureBranch(branch))entry.sourceMeta.featureBranch=branch;
       }
       if(!mrs.size){
-        const refs=[];for(let page=1;page<=3;page++){const response=await client.commitBranches(source.projectId,entry.sourceMeta.sha,page);refs.push(...response.items);if(refs.length>200)throw safe('提交分支关联超过 200 项，未保存不完整结果');if(!response.hasMore)break;if(page===3)throw safe('提交分支关联分页不完整');}
-        if(refs.some(ref=>ref?.type!=='branch'||typeof ref.name!=='string'))throw safe('GitLab 返回的提交分支格式无效');
+        const refs=await branchRefs(entry.sourceMeta.sha);
         const names=[...new Set(refs.map(ref=>ref.name).filter(featureBranch))];if(names.length===1&&!refs.some(ref=>['main','master'].includes(ref.name)))entry.sourceMeta.featureBranch=names[0];
       }
     }

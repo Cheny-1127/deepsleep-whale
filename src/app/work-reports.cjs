@@ -10,11 +10,10 @@ const {needsMrRefresh}=require('../reports/work-lifecycle.cjs');
 const {authorFilter,isMergeCommit}=require('../reports/commit-authorship.cjs');
 const {workMatches}=require('../reports/work-matches.cjs');
 const {collectGit}=require('../reports/git.cjs');
-const {collectJenkins}=require('../reports/jenkins.cjs');
 const {gitlabUrl,createGitlabClient,collectGitlab}=require('../reports/gitlab.cjs');
 const clone=value=>structuredClone(value),fingerprint=value=>createHash('sha256').update(value).digest('hex');
 
-function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvironment=readReportEnvironment,gitCollector=collectGit,jenkinsCollector=collectJenkins,gitlabCollector=collectGitlab,gitlabStore,
+function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvironment=readReportEnvironment,gitCollector=collectGit,gitlabCollector=collectGitlab,gitlabStore,
   onChange=()=>{},clock={setTimeout,clearTimeout},fetchImpl=fetch,gitlabFetchImpl=fetchImpl,ai}={}) {
   const file=path.join(dataDir,'work-reports.json');let initial={},error='',writeError='',closed=false,enabled=true,started=false,timer,dailyTimer,dailyFlight=null,flight=null,collectingDate=null,controller,generation=0;
   try{initial=readEnvironment();}catch{error='工作报告环境配置无法读取，请检查项目 .env';}
@@ -45,7 +44,7 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
     for(const [date,scope] of Object.entries(saved.collectedDays)){requireDate(date);if(typeof scope!=='string'||!/^[a-f0-9]{64}$/.test(scope))throw Error();}
     saved.dirtyDates.forEach(requireDate);state={...state,...saved};
     // 旧版仅保留最近一次采集结果，有完整成功范围时沿用，不能凭已有工作条数判断已采集。
-    const sourceKeys=[...state.settings.repositories.map(s=>'git:'+s.path),...state.settings.gitlabProjects.map(s=>'gitlab:'+s.host+':'+s.projectId),...state.settings.jenkinsJobs.map(s=>'jenkins:'+s.job)];
+    const sourceKeys=[...state.settings.repositories.map(s=>'git:'+s.path),...state.settings.gitlabProjects.map(s=>'gitlab:'+s.host+':'+s.projectId)];
     if(legacyCollection&&sourceKeys.length&&state.sources.length===sourceKeys.length&&sourceKeys.every(key=>state.sources.some(s=>s.key===key&&!s.error)))rememberCollectedDays(state,Math.max(...state.sources.map(s=>s.since)),Math.min(...state.sources.map(s=>s.until)));
   }catch(failure){if(failure.code!=='ENOENT'){corrupt=true;error='工作报告数据无法读取，已保留原文件并停止写入，请恢复备份后重启。';}}
   function save(next){
@@ -59,7 +58,7 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
     state=next;writeError='';onChange();
   }
   function dirty(next,...dates){next.dirtyDates=[...new Set([...next.dirtyDates,...dates.filter(Boolean)])];}
-  function collectionScope(settings=state.settings){return fingerprint(JSON.stringify([settings.repositories,settings.gitlabProjects,settings.gitlabAuthorMode,settings.gitlabAuthors,settings.gitlabAuthorNames,settings.jenkinsJobs,settings.syncPlanner]));}
+  function collectionScope(settings=state.settings){return fingerprint(JSON.stringify([settings.repositories,settings.gitlabProjects,settings.gitlabAuthorMode,settings.gitlabAuthors,settings.gitlabAuthorNames,settings.syncPlanner]));}
   function collected(date){return state.collectedDays[date]===collectionScope();}
   function rememberCollectedDays(next,since,until){
     if(!Number.isFinite(since)||!Number.isFinite(until)||until<since||until-since>90*86400000)return;
@@ -82,10 +81,10 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
   }
   function snapshot({date=dateKey(now())}={}){
     requireDate(date);
-    const entries=state.entries.filter(e=>e.date===date),work=dayWork(date),dismissed=state.dismissedMatches.filter(item=>item.date===date);
+    const entries=state.entries.filter(e=>e.date===date&&e.source!=='jenkins'),work=dayWork(date),dismissed=state.dismissedMatches.filter(item=>item.date===date);
     const matches=workMatches(work.items,entries,dismissed),titles=new Map(state.workMatchTitles.filter(item=>item.date===date).map(item=>[item.id,item.title]));
-    return {...summary(),date,collected:collected(date),gitlab:gitlabStatus(),settings:clone(state.settings),entries:clone(entries.filter(e=>!e.removed).sort((a,b)=>eventTime(a)-eventTime(b)||a.sourceKey.localeCompare(b.sourceKey))),work,workMatches:{...matches,items:matches.items.map(item=>titles.has(item.id)?{...item,title:titles.get(item.id)}:item),dismissedCount:dismissed.length},
-      sources:clone(state.sources),needsMrRefresh:entries.some(needsMrRefresh),weeks:Object.keys(state.weeks).sort().reverse().slice(0,104),total:state.entries.filter(e=>!e.removed).length,
+    return {...summary(),date,collected:collected(date),gitlab:gitlabStatus(),settings:clone(state.settings),entries:clone(entries.filter(e=>!e.removed&&e.source!=='jenkins').sort((a,b)=>eventTime(a)-eventTime(b)||a.sourceKey.localeCompare(b.sourceKey))),work,workMatches:{...matches,items:matches.items.map(item=>titles.has(item.id)?{...item,title:titles.get(item.id)}:item),dismissedCount:dismissed.length},
+      sources:clone(state.sources.filter(source=>!source.key.startsWith('jenkins:'))),needsMrRefresh:entries.some(needsMrRefresh),weeks:Object.keys(state.weeks).sort().reverse().slice(0,104),total:state.entries.filter(e=>!e.removed&&e.source!=='jenkins').length,
       archiveReady:Boolean(state.settings.archiveDir&&fs.existsSync(state.settings.archiveDir)),templateTokens:['week_start','week_end','summary','releases','blockers','next_week','details','count']};
   }
   function ingest(next,items){
@@ -150,10 +149,10 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
     flight=Promise.resolve().then(async()=>{
       const plannerReady=!settings.syncPlanner||syncPlanner(date);const results=[];let environment;
       try{environment=readEnvironment();error='';}catch{environment={};error='工作报告环境配置无法读取，请检查项目 .env';}
-      for(const [kind,sources,collector] of [['git',settings.repositories,gitCollector],['gitlab',settings.gitlabProjects,gitlabCollector],['jenkins',settings.jenkinsJobs,jenkinsCollector]])for(const source of sources){
+      for(const [kind,sources,collector] of [['git',settings.repositories,gitCollector],['gitlab',settings.gitlabProjects,gitlabCollector]])for(const source of sources){
         if(signal.aborted||closed||epoch!==generation)return;
-        const key=kind+':'+(source.path||source.job||source.host+':'+source.projectId);
-        try{const options={since,until,signal,environment,fetchImpl};if(kind==='jenkins'){options.connection=gitlabStore?.load();options.gitlabProjects=settings.gitlabProjects;options.gitlabFetchImpl=gitlabFetchImpl;}if(kind==='gitlab'||kind==='jenkins'){options.authors=settings.gitlabAuthors;options.authorMode=settings.gitlabAuthorMode;options.authorNames=settings.gitlabAuthorNames;}if(kind==='gitlab'){options.connection=gitlabStore?.load();options.trackedEntries=clone(state.entries.filter(entry=>!date||!Number.isFinite(entry.sourceMeta.committedAt)||entry.sourceMeta.committedAt<=until));options.fetchImpl=gitlabFetchImpl;}
+        const key=kind+':'+(source.path||source.host+':'+source.projectId);
+        try{const options={since,until,signal,environment,fetchImpl};if(kind==='gitlab'){options.authors=settings.gitlabAuthors;options.authorMode=settings.gitlabAuthorMode;options.authorNames=settings.gitlabAuthorNames;}if(kind==='gitlab'){options.connection=gitlabStore?.load();options.trackedEntries=clone(state.entries.filter(entry=>!date||!Number.isFinite(entry.sourceMeta.committedAt)||entry.sourceMeta.committedAt<=until));options.fetchImpl=gitlabFetchImpl;options.now=now;}
           let entries=await collector(source,options);
           if(signal.aborted||closed||epoch!==generation)return;
           if(!Array.isArray(entries)||entries.length>2000)throw Error('采集返回的记录过多，请缩小回溯范围');
@@ -161,15 +160,7 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
           if(date)entries=entries.filter(entry=>entry.date===date);
           // 采集期间允许编辑已有工作；每次落盘都合并最新状态，不使用过期快照覆盖编辑。
           const next=clone(state);
-          if(kind==='jenkins'){
-            const keys=new Set(entries.map(item=>item.sourceKey)),jobPath='/'+source.job.split('/').map(name=>'job/'+encodeURIComponent(name)).join('/')+'/';
-            for(const old of next.entries){
-              if(old.source!=='jenkins'||old.removed||old.sourceActive===false||keys.has(old.sourceKey)||old.sourceMeta.completedAt<since||old.sourceMeta.completedAt>until||!Number.isFinite(old.sourceMeta.completedAt))continue;
-              let matches=false;try{const base=new URL(environment.jenkinsUrl),jobUrl=base.href.replace(/\/+$/,'')+jobPath;matches=old.sourceKey===`jenkins:${jobUrl}:${old.sourceMeta.buildNumber}`;}catch{}
-              if(matches){old.sourceActive=false;old.updatedAt=now();dirty(next,old.date);}
-            }
-          }
-          ingest(next,entries);if(kind==='gitlab')retireGitlabMerges(next,source,options,entries);save(next);results.push({key,project:source.project,date:date||'',since,until,checkedAt:now(),count:entries.length,error:'',warning:entries.some(e=>e.source==='jenkins'&&e.sourceMeta.rangeVerified===false)?'部分发布缺少前次版本，仅展示目标版本关联 MR，完整范围待核对':''});
+          ingest(next,entries);if(kind==='gitlab')retireGitlabMerges(next,source,options,entries);save(next);results.push({key,project:source.project,date:date||'',since,until,checkedAt:now(),count:entries.length,error:''});
         }catch(failure){if(signal.aborted||closed||epoch!==generation)return;results.push({key,project:source.project,date:date||'',since,until,checkedAt:now(),count:0,error:failure.reportSafe?failure.message:'采集失败，请检查来源配置、权限或回溯范围后重试。'});}
       }
       if(!signal.aborted&&!closed&&epoch===generation){const next=clone(state);next.sources=results;if(plannerReady&&!error&&results.every(result=>!result.error))rememberCollectedDays(next,since,until);save(next);}
@@ -196,12 +187,12 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
       const metadata=new Map();
       for(const {source,entries} of groups.values()){
         if(signal.aborted||closed||!enabled||epoch!==generation)throw fail('历史提交关联已取消');
-        const items=await gitlabCollector(source,{since:Date.parse(date+'T00:00:00+08:00'),until:Date.parse(addDays(date,1)+'T00:00:00+08:00')-1,signal,connection,authors:settings.gitlabAuthors,authorMode:settings.gitlabAuthorMode,authorNames:settings.gitlabAuthorNames,fetchImpl:gitlabFetchImpl});
+        const items=await gitlabCollector(source,{since:Date.parse(date+'T00:00:00+08:00'),until:Date.parse(addDays(date,1)+'T00:00:00+08:00')-1,signal,connection,authors:settings.gitlabAuthors,authorMode:settings.gitlabAuthorMode,authorNames:settings.gitlabAuthorNames,fetchImpl:gitlabFetchImpl,now});
         if(!Array.isArray(items)||items.length>2000)throw fail('历史提交核对返回的数据不完整');
         for(const old of entries){
           const fresh=items.find(item=>item.sourceKey===old.sourceKey&&item.sourceMeta?.sha===old.sourceMeta.sha&&item.sourceMeta.mrChecked===true);
           if(!fresh)throw fail('部分历史提交未在当前账号筛选中找到，请核对作者或仓库配置');
-          metadata.set(old.id,{mergeRequests:fresh.sourceMeta.mergeRequests||[],mrChecked:true,mrLifecycleChecked:true,parentShas:fresh.sourceMeta.parentShas||[],...(fresh.sourceMeta.repositoryUrl?{repositoryUrl:fresh.sourceMeta.repositoryUrl}:{}),...(fresh.sourceMeta.featureBranch?{featureBranch:fresh.sourceMeta.featureBranch}:{}),...(fresh.sourceMeta.mrAssociation?{mrAssociation:fresh.sourceMeta.mrAssociation}:{})});
+          metadata.set(old.id,{mergeRequests:fresh.sourceMeta.mergeRequests||[],mrChecked:true,mrLifecycleChecked:true,parentShas:fresh.sourceMeta.parentShas||[],...(fresh.sourceMeta.repositoryUrl?{repositoryUrl:fresh.sourceMeta.repositoryUrl}:{}),...(fresh.sourceMeta.featureBranch?{featureBranch:fresh.sourceMeta.featureBranch}:{}),...(fresh.sourceMeta.mrAssociation?{mrAssociation:fresh.sourceMeta.mrAssociation}:{}),...(Number.isFinite(fresh.sourceMeta.mainSeenAt)?{mainSeenAt:fresh.sourceMeta.mainSeenAt}:{})});
         }
       }
       if(signal.aborted||closed||!enabled||epoch!==generation)throw fail('历史提交关联已取消');
@@ -210,7 +201,7 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
       for(const original of legacy){
         const entry=next.entries.find(e=>e.id===original.id&&e.sourceKey===original.sourceKey&&!e.removed&&e.sourceMeta.sha===original.sourceMeta.sha);
         if(!entry||!needsMrRefresh(entry))continue;
-        delete entry.sourceMeta.featureBranch;
+        delete entry.sourceMeta.featureBranch;delete entry.sourceMeta.mainSeenAt;
         Object.assign(entry.sourceMeta,metadata.get(original.id));dirty(next,entry.date);changed=true;
       }
       if(changed)save(next);return snapshot({date});
@@ -263,6 +254,37 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
       if(!current||fingerprint(current.content)!==baseHash||aiWeekTemplateHash(state.settings.aiWeeklyTemplate)!==templateHash||fingerprint(JSON.stringify(current.aiDraft||null))!==previous)throw Error('基础周报、模板或 AI 草稿已变化，本次结果未覆盖，请重新整理');
       const next=clone(state);next.weeks[key].aiDraft={content,edited:false,generatedAt:now(),updatedAt:now(),baseHash,templateHash};save(next);return reportFor(range);
     }finally{if(aiController===requestController)aiController=null;}
+  }
+  // 历史中按改进方向重新生成：结果只暂存在内存供查看，确认替换时再校验基础稿、模板和 AI 稿均未变化。
+  let revision=null;
+  async function reviseAiWeek(value){
+    const match=typeof value.id==='string'&&value.id.length<=100?value.id.match(/^ai-draft:(.+)$/):null;
+    const key=match&&Object.hasOwn(state.weeks,match[1])?match[1]:null,base=key?state.weeks[key]:null;
+    if(!base?.aiDraft?.content.trim())throw Error('只能重新生成应用保存的 AI 周报草稿，请刷新列表后重试');
+    const direction=typeof value.direction==='string'?value.direction.trim():'';
+    if(!direction||direction.length>2000)throw Error('请填写 1–2000 字的改进方向');
+    if(!base.content.trim())throw Error('这份 AI 周报缺少基础周报，无法重新生成');
+    if(!ai?.snapshot().configured)throw Error('请先打开“AI 功能 → 配置”保存模型连接');
+    if(aiController)throw Error('AI 正在整理周报，请等待当前请求完成');
+    const range=reportRange(base),template=state.settings.aiWeeklyTemplate,baseHash=fingerprint(base.content),templateHash=aiWeekTemplateHash(template),previous=fingerprint(JSON.stringify(base.aiDraft)),epoch=generation;
+    const days=[...new Set(state.entries.filter(e=>active(e)&&e.date>=range.start&&e.date<=range.end).map(e=>e.date))].sort();
+    const input=aiWeekRequest({...range,content:base.content,template,days,currentDraft:base.aiDraft.content,direction});
+    const requestController=new AbortController();aiController=requestController;
+    try{
+      const content=aiWeekContent(await ai.generate({...input,signal:requestController.signal}),JSON.parse(input.prompt).template);
+      if(closed||!enabled||epoch!==generation||requestController.signal.aborted)throw Error('重新生成已取消，原 AI 周报未改动');
+      revision={id:randomUUID(),key,content,previous,baseHash,templateHash};
+      return {revision:revision.id,...range,content};
+    }finally{if(aiController===requestController)aiController=null;}
+  }
+  function replaceAiWeek(value){
+    const pending=revision;
+    if(!pending||value.revision!==pending.id||value.id!=='ai-draft:'+pending.key)throw Error('重新生成的结果已失效，请重新生成');
+    const current=state.weeks[pending.key];
+    if(!current?.aiDraft||fingerprint(current.content)!==pending.baseHash||aiWeekTemplateHash(state.settings.aiWeeklyTemplate)!==pending.templateHash||fingerprint(JSON.stringify(current.aiDraft))!==pending.previous)throw Error('基础周报、模板或 AI 周报已变化，本次结果未替换，请重新生成');
+    if(aiController)throw Error('AI 正在整理周报，请等待完成后再替换');
+    const next=clone(state);next.weeks[pending.key].aiDraft={content:pending.content,edited:false,generatedAt:now(),updatedAt:now(),baseHash:pending.baseHash,templateHash:pending.templateHash};save(next);revision=null;
+    return {id:'ai-draft:'+pending.key,...reportRange(current)};
   }
   function archive(kind,date,variant='base'){
     const settings=state.settings,weekly=kind==='weekly',range=weekly?reportRange(date):null,key=weekly?reportKey(range):requireDate(date);
@@ -345,15 +367,34 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
       if(name==='accept-work-match')return action('merge-work',{date,keys:match.keys,title:match.title,description:match.description});
       next.dismissedMatches=dismissedMatchesInput([...next.dismissedMatches,{date,id:match.id,members:match.keys.map(key=>current.work.items.find(item=>item.key===key).memberKeys)}]);save(next);return snapshot({date});
     }
-    if(name==='merge-work'){
-      const date=requireDate(value.date),keys=value.keys;
+    function mergeWorks(next,date,keys,title,description){
       if(!Array.isArray(keys)||keys.length<2||keys.length>50||keys.some(key=>typeof key!=='string')||new Set(keys).size!==keys.length)throw Error('请至少选择两项不同工作，最多合并 50 项');
       const current=dayWork(date).items,selected=keys.map(key=>current.find(item=>item.key===key));
       if(selected.some(item=>!item))throw Error('事项已变化，请关闭窗口刷新后重新选择');
       if(selected.some(item=>item.status!=='done'))throw Error('工作计划或待解决事项不能直接合并为已完成工作');
       const members=[...new Set(selected.flatMap(item=>item.memberKeys))],existing=new Set(selected.map(item=>item.groupId).filter(Boolean));
-      const group={id:[...existing][0]||randomUUID(),date,title:value.title,description:value.description,members};
-      const next=clone(state);next.workGroups=workGroupsInput([...next.workGroups.filter(group=>!existing.has(group.id)),group]);dirty(next,date);save(next);return snapshot({date});
+      const group={id:[...existing][0]||randomUUID(),date,title,description,members};
+      next.workGroups=workGroupsInput([...next.workGroups.filter(group=>!existing.has(group.id)),group]);dirty(next,date);
+    }
+    if(name==='merge-work'){
+      const date=requireDate(value.date),next=clone(state);mergeWorks(next,date,value.keys,value.title,value.description);save(next);return snapshot({date});
+    }
+    // 待确认组里单独拿出一项：记住它与组内其余事项不是同一件，其余事项仍保持待确认；可同时并入其他组或工作。
+    if(name==='split-work-match'||name==='move-work-match'){
+      const date=requireDate(value.date),current=snapshot({date}),match=current.workMatches.items.find(item=>item.id===value.id);
+      if(!match||typeof value.key!=='string'||!match.keys.includes(value.key))throw Error('关联提醒已变化，请刷新后重新操作');
+      const find=key=>current.work.items.find(item=>item.key===key),item=find(value.key),others=match.keys.filter(key=>key!==value.key).map(find);
+      if(!item||others.some(other=>!other))throw Error('事项已变化，请刷新后重新操作');
+      const next=clone(state),decision={date,id:fingerprint('split:'+date+':'+match.id+':'+value.key),members:[item.memberKeys,[...new Set(others.flatMap(other=>other.memberKeys))]]};
+      next.dismissedMatches=dismissedMatchesInput([...next.dismissedMatches.filter(entry=>entry.date!==date||entry.id!==decision.id),decision]);
+      if(name==='move-work-match'){
+        const target=value.target||{};let keys,base;
+        if(target.type==='match'){base=current.workMatches.items.find(other=>other.id===target.id);if(!base||base.id===match.id||base.keys.includes(value.key))throw Error('目标关联组已变化，请刷新后重新选择');keys=[...base.keys,value.key];}
+        else if(target.type==='work'){base=find(target.key);if(!base||match.keys.includes(base.key))throw Error('目标工作已变化，请刷新后重新选择');keys=[base.key,value.key];}
+        else throw Error('请选择要关联的工作');
+        mergeWorks(next,date,keys,base.title,base.description);
+      }
+      save(next);return snapshot({date});
     }
     if(name==='save-work'||name==='unmerge-work'){
       const date=requireDate(value.date),next=clone(state);
@@ -413,6 +454,8 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
     if(name==='preview-day')return {date:requireDate(value.date),content:dailyContent(state.entries,value.date,state.workGroups)};
     if(name==='generate-week')return generateWeek(requestedPeriod(value),{force:value.force===true});
     if(name==='generate-ai-week')return generateAiWeek(requestedPeriod(value),{force:value.force===true});
+    if(name==='revise-ai-week')return reviseAiWeek(value);
+    if(name==='replace-ai-week')return replaceAiWeek(value);
     if(name==='remove-week'){
       const match=typeof value.id==='string'&&value.id.length<=100?value.id.match(/^(draft|ai-draft):(.+)$/):null;
       if(!match)throw Error('只能删除应用周报草稿，Obsidian 文件请在笔记库中管理');

@@ -87,13 +87,22 @@ test('failed or malformed AI replies preserve both saved versions',async t=>{
 test('AI report formatting rejects status labels, bold titles and nested lists without overwriting a saved draft',async t=>{
   const f=fixture(t),reports=f.create();await base(reports);const saved=await reports.action('generate-ai-week',period);
   const ledger=()=>fs.readFileSync(path.join(f.dir,'work-reports.json'),'utf8'),before=ledger();
-  for(const item of ['- **支付校验**：补齐超时处理。','- __支付校验__：补齐超时处理。','- 完成支付校验（已完成）。','- 完成支付校验 (已发布)。','- 完成支付校验\n  - 补齐超时处理。','- 完成支付校验\n\t- 补齐超时处理。','1. 完成支付校验，补齐超时处理。']){
+  for(const item of ['- **支付校验**：补齐超时处理。','- __支付校验__：补齐超时处理。','- 完成支付校验（已完成）。','- 完成支付校验 (已发布)。','- 完成支付校验\n  - 补齐超时处理。','- 完成支付校验\n\t- 补齐超时处理。','1. 完成支付校验\n   1. 补齐超时处理。']){
     f.setGenerate(async()=>output().replace('- 完成支付校验，补齐超时处理。',item));
     await assert.rejects(reports.action('generate-ai-week',period),/周报.*格式|单层列表|状态标签/);
     assert.deepEqual(await reports.action('get-week',period),saved);assert.equal(ledger(),before);
   }
   f.setGenerate(async()=>output()+'\n## 额外栏目\n- 不应追加栏目。');
   await assert.rejects(reports.action('generate-ai-week',period),/模板/);assert.equal(ledger(),before);
+});
+test('AI report lists are numbered from 1 within each section',()=>{
+  const value=output().replace('- 完成支付校验，补齐超时处理。','- 完成支付校验，补齐超时处理。\n\n* 新增退款查询接口。\n3) 新增首单标记。\n9、新增导出入口。')
+    .replace('- 退款用例仍在完善。','1. 退款用例仍在完善。\n- 修复导出超时。');
+  const content=aiWeekContent(value,DEFAULT_AI_WEEK_TEMPLATE);
+  assert.match(content,/### 功能交付\n\n1\. 完成支付校验，补齐超时处理。\n\n2\. 新增退款查询接口。\n3\. 新增首单标记。\n4\. 新增导出入口。/);
+  assert.match(content,/### 迭代完善\n\n1\. 退款用例仍在完善。\n2\. 修复导出超时。/);
+  assert.match(content,/> 建议稿，待确认。\n1\. 可以提前梳理超时边界。/,'引用提示后重新从 1 编号');
+  assert.doesNotMatch(content,/^[-*+] /m);assert.equal(aiWeekContent(content,DEFAULT_AI_WEEK_TEMPLATE),content,'重复归一化编号不变');
 });
 test('plain weekly prose keeps actual progress, business parentheses and literal HTML',()=>{
   const value=output().replace('- 完成支付校验，补齐超时处理。','- 新增订单首单标记（V3），支持首单展示、筛选及本币统计。')
@@ -160,4 +169,25 @@ test('oversized requests and invalid version selectors fail before requesting AI
   for(const action of ['save-week','archive-week'])await assert.rejects(reports.action(action,{...period,variant:'other',content:'不可覆盖'}),/请选择/);
   assert.equal(fs.readFileSync(path.join(f.dir,'work-reports.json'),'utf8'),before);
   const lastHeading='# 周报\n\n## 本周工作思考\n思考内容\n\n## 下周工作计划';assert.equal((aiWeekContent(lastHeading,lastHeading).match(/> 建议稿，待确认。/g)||[]).length,2);
+});
+
+test('history revision previews an AI rewrite by direction and replaces the AI draft only on confirmation',async t=>{
+  const f=fixture(t),reports=f.create();await base(reports);const original=await reports.action('generate-ai-week',period);
+  const items=(await reports.action('list-weeks')).items,id=items.find(item=>item.variant==='ai').id,baseId=items.find(item=>item.source==='draft'&&!item.variant).id;
+  const file=path.join(f.dir,'work-reports.json'),ledger=()=>fs.readFileSync(file,'utf8'),before=ledger();
+  await assert.rejects(reports.action('revise-ai-week',{id,direction:'  '}),/改进方向/);
+  await assert.rejects(reports.action('revise-ai-week',{id:baseId,direction:'更精简'}),/AI 周报草稿/);
+  const revised=output().replace('- 完成支付校验，补齐超时处理。','- 完成支付校验，补齐超时与重试处理。');f.setGenerate(async()=>revised);
+  const preview=await reports.action('revise-ai-week',{id,direction:'功能交付写得更具体'});
+  const input=f.calls.at(-1),prompt=JSON.parse(input.prompt);
+  assert.equal(prompt.revision,'功能交付写得更具体');assert.equal(prompt.currentDraft,original.aiDraft.content);assert.match(input.system,/改进方向/);
+  assert.match(preview.content,/1\. 完成支付校验，补齐超时与重试处理。/);assert.equal(ledger(),before,'生成结果只供查看，不写入草稿');
+  await assert.rejects(reports.action('replace-ai-week',{id,revision:'other'}),/已失效/);
+  const replaced=await reports.action('replace-ai-week',{id,revision:preview.revision});assert.equal(replaced.id,id);
+  const week=await reports.action('get-week',period);assert.equal(week.aiDraft.content,preview.content);assert.equal(week.aiDraft.edited,false);assert.equal(week.aiStale,false);assert.equal(week.content,original.content,'基础周报保持不变');
+  await assert.rejects(reports.action('replace-ai-week',{id,revision:preview.revision}),/已失效/,'同一结果只能替换一次');
+  const next=await reports.action('revise-ai-week',{id,direction:'再精简'});
+  await reports.action('save-week',{...period,variant:'ai',content:week.aiDraft.content+'\n本人补充。'});
+  await assert.rejects(reports.action('replace-ai-week',{id,revision:next.revision}),/已变化/,'AI 稿在生成后被修改时不覆盖');
+  assert.match((await reports.action('get-week',period)).aiDraft.content,/本人补充/);
 });

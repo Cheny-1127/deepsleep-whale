@@ -30,3 +30,9 @@ test('empty reports and adjacent sibling works retain their readable structure',
 test('weekly suggestion quotes render clearly while escaping embedded HTML',async()=>{
   assert.equal(await render('## 本周工作思考\n\n> 建议稿，待确认。\n> <img src=x onerror=alert(1)>\n\n- 补齐超时边界。'),'<h2>本周工作思考</h2><blockquote><p>建议稿，待确认。 &lt;img src=x onerror=alert(1)&gt;</p></blockquote><ul><li>补齐超时边界。</li></ul>');
 });
+
+test('numbered lines render as ordered lists and stay separate from bullet lists',async()=>{
+  assert.equal(await render('### 功能交付\n\n1. 新增 <接口>\n2. 修复 **超时**'),'<h3>功能交付</h3><ol><li>新增 &lt;接口&gt;</li><li>修复 <strong>超时</strong></li></ol>');
+  assert.equal(await render('3) 第三项\n4) 第四项'),'<ol start="3"><li>第三项</li><li>第四项</li></ol>');
+  assert.equal(await render('- 无序\n1. 有序'),'<ul><li>无序</li></ul><ol><li>有序</li></ol>');
+});

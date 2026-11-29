@@ -103,13 +103,13 @@ test('conflicting MR source branches do not contribute a branch match',()=>{
   assert.deepEqual(workMatches([item('multi','增加配置入口'),item('order','补齐读取逻辑')],entries).items,[]);
 });
 
-test('branch hints respect date, explicit denials and the MR represented by a shared deployment',()=>{
+test('branch hints respect date, explicit denials and the MR represented by a shared source',()=>{
   const branch='feat-cy-1028-client-type',one=item('one','增加配置入口','',{mr:{url:'mr:one',sourceBranch:branch}}),two=item('two','补齐读取逻辑','',{date:'2026-10-27',mr:{url:'mr:two',sourceBranch:branch}});
   assert.equal(workMatches([one,two]).items.length,0);
   two.date=date;const pair=workMatches([one,two]).items[0];
   const third=item('third','增加类型映射','',{mr:{url:'mr:third',sourceBranch:branch}}),dismissed=[{date,id:pair.id,members:[one.memberKeys,two.memberKeys]}];
   assert.ok(workMatches([one,two,third],[],dismissed).items.every(match=>!match.keys.includes('one')||!match.keys.includes('two')));
   one.entryIds=['shared'];delete one.mr.sourceBranch;
-  const entries=[{id:'shared',source:'jenkins',sourceMeta:{mergeRequests:[{url:'mr:one',sourceBranch:'feat-cy-1028-unrelated'},{url:'mr:two',sourceBranch:branch}]}}];
+  const entries=[{id:'shared',source:'gitlab',sourceMeta:{mergeRequests:[{url:'mr:one',sourceBranch:'feat-cy-1028-unrelated'},{url:'mr:two',sourceBranch:branch}]}}];
   assert.equal(workMatches([one,two],entries).items.length,0);
 });
