@@ -36,8 +36,10 @@ test('list preferences survive restart independently of refresh choices and leav
   const restored = f.open();
   assert.deepEqual(restored.snapshot().listSettings, {...defaults, showFiveHour: false});
   assert.equal(restored.snapshot().accounts[0].refreshEnabled, false);
+  // 重启后沿用缓存里的下次刷新时间，修改显示设置不重排刷新。
+  assert.equal(restored.snapshot().nextRefreshAt, synced.nextRefreshAt);
   restored.setListSettings({showFiveHour: true});
-  assert.equal(restored.snapshot().nextRefreshAt, null);
+  assert.equal(restored.snapshot().nextRefreshAt, synced.nextRefreshAt);
   assert.equal(f.calls(), 1, '显示设置不发网络请求');
   assert.deepEqual(f.open().snapshot().listSettings, defaults);
 });
