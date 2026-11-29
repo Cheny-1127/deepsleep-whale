@@ -7,7 +7,7 @@ function positive(value,label){if(!Number.isSafeInteger(value)||value<1)throw sa
 function createGitlabClient({url,token,fetchImpl=fetch,signal}={}){
   const base=gitlabUrl(url);if(typeof token!=='string'||!token.trim()||token.length>8192||/[\r\n]/.test(token))throw safe('请填写有效的 GitLab Token');
   async function request(endpoint,query={}){
-    const target=new URL(base+'/api/v4/'+endpoint);for(const [key,value] of Object.entries(query))target.searchParams.set(key,String(value));
+    const target=new URL(base+'/api/v4/'+endpoint);for(const [key,value] of Object.entries(query))if(Array.isArray(value))for(const item of value)target.searchParams.append(key,String(item));else target.searchParams.set(key,String(value));
     try{
       const response=await fetchImpl(target.href,{method:'GET',redirect:'error',credentials:'omit',cache:'no-store',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000),headers:{'PRIVATE-TOKEN':token,Accept:'application/json'}});
       if(!response.ok)throw safe(response.status===401||response.status===403?'GitLab 认证或读取权限不足，请检查 Token 的 read_api 权限':response.status===429?'GitLab 请求过于频繁，请稍后重试':'GitLab 读取失败，请检查地址、项目权限和网络');
@@ -37,7 +37,9 @@ function createGitlabClient({url,token,fetchImpl=fetch,signal}={}){
     commitMergeRequests(projectId,sha,page=1){positive(projectId,'项目');if(!/^[0-9a-f]{40,64}$/.test(sha))throw safe('无效的 GitLab 发布版本');return list(`projects/${projectId}/repository/commits/${sha}/merge_requests`,{page},100);},
     mergeRequestCommits(projectId,iid,page=1){positive(projectId,'项目');positive(iid,'MR');return list(`projects/${projectId}/merge_requests/${iid}/commits`,{page},100);},
     async mergeRequest(projectId,iid){positive(projectId,'项目');positive(iid,'MR');return (await request(`projects/${projectId}/merge_requests/${iid}`)).data;},
-    commitBranches(projectId,sha,page=1){positive(projectId,'项目');if(!/^[0-9a-f]{40,64}$/.test(sha))throw safe('无效的 GitLab 提交');return list(`projects/${projectId}/repository/commits/${sha}/refs`,{page,type:'branch'},100);}
+    commitBranches(projectId,sha,page=1){positive(projectId,'项目');if(!/^[0-9a-f]{40,64}$/.test(sha))throw safe('无效的 GitLab 提交');return list(`projects/${projectId}/repository/commits/${sha}/refs`,{page,type:'branch'},100);},
+    // 只问 main 是否已包含这个提交：提交与 main 的共同祖先就是它本身时即已合入，不需要列出所有分支。
+    async inMain(projectId,sha){positive(projectId,'项目');if(!/^[0-9a-f]{40,64}$/.test(sha))throw safe('无效的 GitLab 提交');const {data}=await request(`projects/${projectId}/repository/merge_base`,{'refs[]':[sha,'main']});return data?.id===sha;}
   };
 }
 async function collectGitlab(source,{since,until,signal,connection,authors,authorMode='email',authorNames,trackedEntries=[],fetchImpl=fetch,now=Date.now}={}){
@@ -89,9 +91,13 @@ async function collectGitlab(source,{since,until,signal,connection,authors,autho
       }
       entry.sourceMeta.mergeRequests=[...mrs.values()];entry.sourceMeta.mrChecked=true;entry.sourceMeta.mrLifecycleChecked=true;entry.sourceMeta.repositoryUrl=repositoryUrl;
       delete entry.sourceMeta.featureBranch;delete entry.sourceMeta.mainSeenAt;
-      // 功能分支只有 test/uat MR，代码却经其他途径（如整批合并本地 main）进入 main 时，以 main 包含该提交作为发布依据。
-      const linked=[...mrs.values()];
-      if(linked.some(testingMerge)&&!linked.some(releaseMerge)&&(await branchRefs(entry.sourceMeta.sha)).some(ref=>ref.name==='main'))entry.sourceMeta.mainSeenAt=mainSeen.get(entry.sourceMeta.sha)??now();
+      // 功能分支只有 test/uat MR、代码直接推送进 main 时，只核对 main 是否包含自己的这个提交；已记录过的不再查询。
+      // 这一项查询失败（如仓库没有 main）只当作尚未发布，不影响整个仓库的采集。
+      const linked=[...mrs.values()],sha=entry.sourceMeta.sha;
+      if(linked.some(testingMerge)&&!linked.some(releaseMerge)){
+        if(mainSeen.has(sha))entry.sourceMeta.mainSeenAt=mainSeen.get(sha);
+        else if(await client.inMain(source.projectId,sha).catch(error=>{if(signal?.aborted)throw error;return false;}))entry.sourceMeta.mainSeenAt=now();
+      }
       const mrBranches=new Set([...mrs.values()].map(mr=>mr.sourceBranch));
       if(mrBranches.size===1){
         const [branch]=mrBranches;

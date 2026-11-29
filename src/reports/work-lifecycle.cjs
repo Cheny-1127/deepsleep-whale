@@ -72,12 +72,15 @@ function createLifecycle(entries){
     const stages=stagesByMr.get(mr.url)?.stages;
     return (stages||[mr]).map(value=>'mr:'+value.url);
   }
-  // 只合到测试环境的功能，若采集时确认提交已在 main 分支上，按自动发布项目视为已发布。
+  // 功能分支只合到测试环境、代码经其他 MR（如整批合并本地 main）进入 main 时，按那次合并的实际时间视为已发布；
+  // 没有任何 main MR、只能靠采集时核对分支得知时，才使用记录的 mainSeenAt。
   const mainSeen=new Map();
   for(const entry of records){
-    const at=entry.sourceMeta?.mainSeenAt;if(entry.source!=='gitlab'||!Number.isFinite(at))continue;
-    const value=feature(entry);if(!value?.mr||!automaticReleaseProject(value.mr))continue;
-    mainSeen.set(value.key,Math.min(mainSeen.get(value.key)??Infinity,at));
+    if(entry.source!=='gitlab')continue;
+    const meta=entry.sourceMeta||{},value=feature(entry);if(!value?.mr||!automaticReleaseProject(value.mr))continue;
+    const times=(meta.mergeRequests||[]).map(mrReference).filter(mr=>mr&&releaseMerge(mr)).map(mr=>mr.mergedAt);
+    if(Number.isFinite(meta.mainSeenAt))times.push(meta.mainSeenAt);
+    for(const at of times)mainSeen.set(value.key,Math.min(mainSeen.get(value.key)??Infinity,at));
   }
   function state(mr,date){
     const end=Date.parse(date+'T23:59:59.999+08:00'),reference=resolvedMr(mr),key=reference.url?'mr:'+reference.url:mr.key;
@@ -95,6 +98,9 @@ function createLifecycle(entries){
     const meta=entry.sourceMeta||{},mrs=(meta.mergeRequests||[]).map(mrReference).filter(Boolean);
     const mapped=new Map(mrs.map(resolvedMr).map(mr=>[mr.url,mr]));
     if(mapped.size===1){const [mr]=mapped.values();return {key:'mr:'+mr.url,mr};}
+    // 提交还会出现在整批合并（如 submit/main-*）或同事回灌（main → 他人分支）的 MR 中；只按功能分支发起的 MR 认定事项。
+    const own=new Map(mrs.filter(mr=>featureBranch(mr.sourceBranch)).map(resolvedMr).map(mr=>[mr.url,mr]));
+    if(own.size===1){const [mr]=own.values();return {key:'mr:'+mr.url,mr};}
     if(mrs.length||!featureBranch(meta.featureBranch))return null;
     const repo=repository(entry);if(!repo)return null;
     const eligible=(branches.get(repo+'|'+meta.featureBranch)||[]).filter(mr=>!Number.isFinite(mr.mergedAt)||!Number.isFinite(meta.committedAt)||meta.committedAt<=mr.mergedAt);

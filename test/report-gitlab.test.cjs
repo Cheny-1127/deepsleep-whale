@@ -219,15 +219,23 @@ test('business commits retain verified SHA associations while intermediate merge
   assert.deepEqual(result.map(e=>e.sourceMeta.sha),['a','c','f'].map(value=>value.repeat(40)));assert.deepEqual(result.map(e=>e.sourceMeta.mergeRequests.length),[1,0,1]);
 });
 
-test('a commit merged only to test is marked once it is found on main, keeping the first detection time',async()=>{
-  // 只有 ossv 下按 main 自动发布的项目才以 main 分支作为发布依据。
-  const {collectGitlab}=require('../src/reports/gitlab.cjs'),rootHost='https://gitlab.example.test',source={host:rootHost,projectId:21,project:'ossv/orders'};
+test('a commit merged only to test is marked once main contains it, with one merge-base check and the first detection time kept',async()=>{
+  const {collectGitlab}=require('../src/reports/gitlab.cjs'),rootHost='https://gitlab.example.test',source={host:rootHost,projectId:21,project:'ossv/orders'},sha='a'.repeat(40);
   const testMr={iid:12,project_id:21,state:'merged',title:'同步字段',source_branch:'feat-cy-fields',target_branch:'test',merged_at:'2026-10-26T12:00:00+08:00'};
-  const run=(refs,trackedEntries=[],now=()=>NOW)=>collectGitlab(source,{since:NOW-86400000,until:NOW,connection:{url:rootHost,token},authors:user.email,trackedEntries,now,fetchImpl:async raw=>{const p=new URL(raw).pathname;return reply(p.endsWith('/repository/commits')?[commit('a')]:p.endsWith('/merge_requests')?[testMr]:p.endsWith('/refs')?refs:[],{'x-next-page':''});}});
-  assert.equal((await run([{type:'branch',name:'feat-cy-fields'},{type:'branch',name:'test'}]))[0].sourceMeta.mainSeenAt,undefined,'只在 test 上不算发布');
-  const [first]=await run([{type:'branch',name:'main'},{type:'branch',name:'test'}]);assert.equal(first.sourceMeta.mainSeenAt,NOW);
-  const [again]=await run([{type:'branch',name:'main'}],[first],()=>NOW+86400000);assert.equal(again.sourceMeta.mainSeenAt,NOW,'沿用首次发现时间');
-  const mainMr={...testMr,iid:13,target_branch:'main'},calls=[];
-  await collectGitlab(source,{since:NOW-86400000,until:NOW,connection:{url:rootHost,token},authors:user.email,fetchImpl:async raw=>{const p=new URL(raw).pathname;calls.push(p);return reply(p.endsWith('/repository/commits')?[commit('a')]:p.endsWith('/merge_requests')?[testMr,mainMr]:[],{'x-next-page':''});}});
-  assert.ok(!calls.some(p=>p.endsWith('/refs')),'已有 main MR 时不额外查询分支');
+  // base 为 main 与提交的共同祖先：等于提交本身表示 main 已包含它；null 模拟仓库没有 main 等查询失败。
+  const run=(base,trackedEntries=[],now=()=>NOW,calls=[])=>collectGitlab(source,{since:NOW-86400000,until:NOW,connection:{url:rootHost,token},authors:user.email,trackedEntries,now,fetchImpl:async raw=>{const url=new URL(raw),p=url.pathname;calls.push(url);
+    if(p.endsWith('/merge_base'))return base===null?new Response('{}',{status:404}):reply({id:base});
+    return reply(p.endsWith('/repository/commits')?[commit('a')]:p.endsWith('/merge_requests')?[testMr]:[],{'x-next-page':''});}});
+  const calls=[];
+  assert.equal((await run('b'.repeat(40),[],()=>NOW,calls))[0].sourceMeta.mainSeenAt,undefined,'只在 test 上不算发布');
+  const checks=calls.filter(url=>url.pathname.endsWith('/merge_base'));
+  assert.equal(checks.length,1,'每条提交只查一次');assert.deepEqual(checks[0].searchParams.getAll('refs[]'),[sha,'main']);
+  assert.ok(!calls.some(url=>url.pathname.endsWith('/refs')),'不再列出提交所在的全部分支');
+  assert.equal((await run(null))[0].sourceMeta.mainSeenAt,undefined,'查询失败只当作未发布，不中断采集');
+  const [first]=await run(sha);assert.equal(first.sourceMeta.mainSeenAt,NOW);
+  const later=[];const [again]=await run(sha,[first],()=>NOW+86400000,later);assert.equal(again.sourceMeta.mainSeenAt,NOW,'沿用首次发现时间');
+  assert.ok(!later.some(url=>url.pathname.endsWith('/merge_base')),'已记录进入 main 的提交不再查询');
+  const mainMr={...testMr,iid:13,target_branch:'main'},direct=[];
+  await collectGitlab(source,{since:NOW-86400000,until:NOW,connection:{url:rootHost,token},authors:user.email,fetchImpl:async raw=>{const p=new URL(raw).pathname;direct.push(p);return reply(p.endsWith('/repository/commits')?[commit('a')]:p.endsWith('/merge_requests')?[testMr,mainMr]:[],{'x-next-page':''});}});
+  assert.ok(!direct.some(p=>p.endsWith('/merge_base')||p.endsWith('/refs')),'已有 main MR 时不额外查询');
 });

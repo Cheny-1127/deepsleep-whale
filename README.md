@@ -113,7 +113,7 @@ GitLab 支持填写 HTTPS 站点地址和个人 Token，按项目组、子组浏
 
 日报和周报可归档到指定 Obsidian 目录，手动周报从上一份已覆盖的截止日接续到本次写报告的日期，识别 Obsidian 手工周报的实际范围，支持自定义模板和编辑草稿。自动生成、自动归档默认关闭，配置完成后自行开启；自动周报整理上一完整自然周，运行依赖桌宠进程。先生成基于每日工作事实的基础周报，再主动点击“AI 整理周报”，按现有模板汇总并起草“本周工作思考”和“下周工作计划”，各栏目统一为 `1. 2. 3.` 有序列表。两版独立保存、编辑和归档，AI 模板可在报告配置中修改。目录、来源、模板、手写内容保护及接入步骤见 [工作报告配置](docs/work-reports.md)。
 
-验证：`node --test test/work-reports.test.cjs test/report-*.test.cjs`；`PLAYWRIGHT_MODULE=/absolute/path/to/playwright npm run test:reports` 使用隐藏窗口、隔离数据和笔记目录、验证报告流程，不读取真实数据或改动真实笔记。
+验证：`node --test test/work-reports.test.cjs test/report-*.test.cjs`。
 
 ## 消息订阅
 

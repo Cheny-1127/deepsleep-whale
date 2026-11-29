@@ -175,6 +175,21 @@ test('a test-only feature whose commit is later found on main counts as publishe
   assert.match(weekContent(entries,{start:'2026-11-23',end:'2026-11-29'},'{{summary}}').content,/同步短剧关联剧本与分发字段\*\*（已发布）/);
 });
 
+test('a test-only feature carried into main by a bulk MR is published at that MR’s merge time, not as a separate multi-MR commit',()=>{
+  const project='ossv/d-overseas-admin',base='https://gitlab.example.test/'+project+'/-/merge_requests/';
+  const testMr={...mr,iid:12,title:'同步短剧关联剧本与分发字段',url:base+12,sourceBranch:'feat-cy-1124-drama-project-picker',targetBranch:'test',mergedAt:time('2026-11-24',22)};
+  const bulk={...mr,iid:13,title:'合并本地 main 全部待推送提交',url:base+13,sourceBranch:'submit/main-20261126-f28efcf',targetBranch:'main',mergedAt:time('2026-11-26',10)};
+  // 同事把 main 回灌到自己分支的 MR 也会关联这个提交，不能影响归属。
+  const backMerge={...mr,iid:14,title:'Main',url:base+14,sourceBranch:'main',targetBranch:'feat/zhouliuqi-1117-center-auth',mergedAt:time('2026-11-27',12)};
+  const code=entry('code','2026-11-24',{sha:'d'.repeat(40),mergeRequests:[bulk,testMr,backMerge]},{project,title:'feat: 同步短剧关联剧本与分发字段'}),merged=entry('merged','2026-11-24',{mergeRequests:[testMr],event:'merged'},{project});
+  const entries=[code,merged];
+  const day=workSummary(entries,[],{context:entries,periodEnd:'2026-11-24'}).items;
+  assert.deepEqual(day.map(item=>[item.title,item.badge,item.warnings]),[['同步短剧关联剧本与分发字段','测试中',[]]],'整批合并之前仍是测试中，且不再提示多个 MR');
+  assert.deepEqual(workSummary(entries,[],{context:entries,periodEnd:'2026-11-25'}).items.map(item=>item.badge),['测试中']);
+  const week=workSummary(entries,[],{context:entries,periodEnd:'2026-11-29'}).items;
+  assert.deepEqual(week.map(item=>[item.badge,item.completedAt]),[['已发布',bulk.mergedAt]],'发布时间取整批 MR 的合并时间，而非采集时间');
+});
+
 test('main merges publish automatically in every repository group',()=>{
   for(const group of ['devops','business']){
     const url='https://gitlab.example.test/'+group+'/feishu-notifier/-/merge_requests/16',merged={...mr,iid:16,url,sourceBranch:'feat-cy-1127-tt-convert',mergedAt:time('2026-11-27')};
