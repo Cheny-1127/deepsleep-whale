@@ -18,7 +18,7 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
   onChange=()=>{},clock={setTimeout,clearTimeout},fetchImpl=fetch,gitlabFetchImpl=fetchImpl,ai}={}) {
   const file=path.join(dataDir,'work-reports.json');let initial={},error='',writeError='',closed=false,enabled=true,started=false,timer,dailyTimer,dailyFlight=null,flight=null,collectingDate=null,controller,generation=0;
   try{initial=readEnvironment();}catch{error='工作报告环境配置无法读取，请检查项目 .env';}
-  let state={version:1,revision:0,settings:defaultSettings(initial.archiveDir||''),entries:[],workGroups:[],workMatchTitles:[],dismissedMatches:[],weeks:{},sources:[],collectedDays:{},archives:{},dirtyDates:[]};
+  let state={version:1,revision:0,settings:defaultSettings(initial.archiveDir||''),entries:[],workGroups:[],workMatchTitles:[],dismissedMatches:[],weeks:{},sources:[],collectedDays:{},collectionScopeVersion:2,archives:{},dirtyDates:[]};
   let corrupt=false;
   let gitlabConnecting=false;const gitlabRequests=new Set(),preparations=new Map();
   let aiController=null;
@@ -44,6 +44,8 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
     if(!saved.collectedDays||typeof saved.collectedDays!=='object'||Array.isArray(saved.collectedDays))throw Error();
     for(const [date,scope] of Object.entries(saved.collectedDays)){requireDate(date);if(typeof scope!=='string'||!/^[a-f0-9]{64}$/.test(scope))throw Error();}
     saved.dirtyDates.forEach(requireDate);state={...state,...saved};
+    // 停用 Jenkins 后采集范围指纹不再包含 Jenkins 任务；旧格式的已采集记录按当前范围沿用一次，避免已采集日期全部变成未采集。
+    if(saved.collectionScopeVersion!==2){const scope=collectionScope(state.settings);for(const date of Object.keys(state.collectedDays))state.collectedDays[date]=scope;state.collectionScopeVersion=2;}
     // 旧版仅保留最近一次采集结果，有完整成功范围时沿用，不能凭已有工作条数判断已采集。
     const sourceKeys=[...state.settings.repositories.map(s=>'git:'+s.path),...state.settings.gitlabProjects.map(s=>'gitlab:'+s.host+':'+s.projectId)];
     if(legacyCollection&&sourceKeys.length&&state.sources.length===sourceKeys.length&&sourceKeys.every(key=>state.sources.some(s=>s.key===key&&!s.error)))rememberCollectedDays(state,Math.max(...state.sources.map(s=>s.since)),Math.min(...state.sources.map(s=>s.until)));

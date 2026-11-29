@@ -430,3 +430,24 @@ test('a suggested group member can be split off or moved into another group with
   assert.ok(!moved.workMatches.items.some(match=>match.keys.includes(merged.key)&&match.keys.some(key=>titles(key)==='修复会员缓存过期判断')),'移走的事项不再被提示回原组');
   const restarted=f.create();assert.equal(restarted.snapshot({date}).work.items.length,3);
 });
+
+test('collected-day records saved before the Jenkins removal stay collected once and later scope changes still reset them',()=>{
+  const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+  const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'whale-scope-'));
+  try{
+    const legacy='a'.repeat(64);
+    fs.writeFileSync(path.join(dataDir,'work-reports.json'),JSON.stringify({version:1,revision:3,settings:{},entries:[],weeks:{},sources:[],archives:{},dirtyDates:[],collectedDays:{'2026-11-20':legacy,'2026-11-21':legacy}}));
+    const make=()=>createWorkReports({dataDir,readEnvironment:()=>({}),now:()=>Date.parse('2026-11-29T10:00:00+08:00')});
+    let reports=make();
+    assert.equal(reports.snapshot({date:'2026-11-20'}).collected,true,'旧格式记录沿用为已采集');
+    assert.equal(reports.snapshot({date:'2026-11-22'}).collected,false,'没有记录的日期仍是未采集');
+    reports.action('settings',{lookbackDays:7});
+    const saved=JSON.parse(fs.readFileSync(path.join(dataDir,'work-reports.json'),'utf8'));
+    assert.equal(saved.collectionScopeVersion,2);
+    // 迁移只做一次：之后修改采集范围（如作者筛选）仍会让旧日期变为未采集。
+    saved.collectedDays['2026-11-21']=legacy;fs.writeFileSync(path.join(dataDir,'work-reports.json'),JSON.stringify(saved));
+    reports=make();
+    assert.equal(reports.snapshot({date:'2026-11-21'}).collected,false);
+    assert.equal(reports.snapshot({date:'2026-11-20'}).collected,true);
+  }finally{fs.rmSync(dataDir,{recursive:true,force:true});}
+});
