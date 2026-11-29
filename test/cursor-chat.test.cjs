@@ -3,22 +3,14 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {createCursorChatOpener,agentUrl}=require('../src/clients/cursor-chat.cjs');
 const id='cursor:201bf1ad-befa-4941-ae00-efa48265ce2f';
-test('Cursor jump opens the built-in agent link and waits until that chat is selected',async()=>{
-  const opened=[];let selected='other';
-  const opener=createCursorChatOpener({openExternal:url=>{opened.push(url);selected=id.slice(7);},readSelected:()=>selected});
-  await opener.open(id);
+test('Cursor jump opens the built-in agent link and succeeds once the system accepts it',async()=>{
+  const opened=[];
+  await createCursorChatOpener({openExternal:url=>{opened.push(url);}}).open(id);
   assert.deepEqual(opened,[agentUrl(id.slice(7))]);
 });
-test('an already selected Cursor chat still focuses the Agents window',async()=>{
-  let opened=0;
-  const opener=createCursorChatOpener({openExternal(){opened++;},readSelected:()=>id.slice(7)});
-  await opener.open(id);
-  assert.equal(opened,1);
-});
-test('failed Cursor selection keeps the reminder and invalid ids never launch',async()=>{
-  await assert.rejects(createCursorChatOpener({timeout:30,openExternal(){},readSelected:()=>'other'}).open(id),/没有回到/);
+test('invalid ids never launch and a refused link keeps the reminder',async()=>{
   let launched=false;
-  await assert.rejects(createCursorChatOpener({openExternal(){launched=true;},readSelected:()=>null}).open('cursor:bad'),/无法定位/);
+  await assert.rejects(createCursorChatOpener({openExternal(){launched=true;}}).open('cursor:bad'),/无法定位/);
   assert.equal(launched,false);
-  await assert.rejects(createCursorChatOpener({openExternal(){return Promise.reject(new Error('OS failed'));},readSelected:()=>id.slice(7)}).open(id),/OS failed/);
+  await assert.rejects(createCursorChatOpener({openExternal(){return Promise.reject(new Error('OS failed'));}}).open(id),/OS failed/);
 });

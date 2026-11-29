@@ -1,6 +1,8 @@
 'use strict';
 const {startLocalAgent}=require('./local-agent.cjs');
-const {startDesktopAgent,isDesktopCheckpoint}=require('./codex-desktop.cjs');
+const net=require('node:net');
+const {startDesktopAgent,isDesktopCheckpoint,desktopSocket,safeSocket}=require('./codex-desktop.cjs');
+const {readRolloutStatus}=require('./codex-rollout-status.cjs');
 const {AgentError}=require('./agent-error.cjs');
 function trackDesktop(options) {
   const {retryDelayMs=1000,reconnectTimeoutMs=30000,timeoutMs=600000}=options;
@@ -47,9 +49,51 @@ function trackDesktop(options) {
     detach(){if(done)return;finish(new AgentError('DELIVERY_UNKNOWN','desktop'));handle?.detach();}
   };
 }
-function startWechatAgent(options) {
-  // 已选桌面对话交给原 owner；CLI 新建会话继续使用本地执行路径，不自动切换接管方式。
-  return options.settings.backend==='codex'&&options.session&&options.transport!=='local'
-    ?trackDesktop(options):options.recovering?{promise:Promise.reject(new AgentError('RECOVERY_UNKNOWN','desktop')),cancel(){}}:startLocalAgent(options);
+// 桌面 IPC 通道是否仍在监听：新版 Codex 桌面端已不再提供，只留下旧的 socket 文件。
+function desktopReachable(settings,timeoutMs=1500){
+  return new Promise(resolve=>{
+    let file;try{file=desktopSocket(settings);if(!safeSocket(file)){resolve(false);return;}}catch{resolve(false);return;}
+    const socket=net.createConnection(file),done=value=>{clearTimeout(timer);socket.destroy();resolve(value);};
+    const timer=setTimeout(()=>done(false),timeoutMs);timer.unref?.();
+    socket.once('connect',()=>done(true));socket.once('error',()=>done(false));
+  });
 }
-module.exports={startWechatAgent};
+// 桌面通道不可用时，经 Codex app-server 接续同一对话（thread/resume + turn/start），沿用原上下文；
+// 对话在桌面仍执行中时先等待结束，避免两边同时发起新一轮。
+function resumeDesktopChat(options,{pollMs=3000,readStatus=readRolloutStatus}={}){
+  const deadline=Date.now()+(options.timeoutMs||600000);
+  let handle,timer,done=false,notified=false,resolveResult,rejectResult;
+  const promise=new Promise((resolve,reject)=>{resolveResult=resolve;rejectResult=reject;});
+  const finish=(error,result)=>{if(done)return;done=true;clearTimeout(timer);error?rejectResult(error):resolveResult(result);};
+  function start(){
+    if(done)return;
+    handle=startLocalAgent({...options,timeoutMs:Math.max(1,deadline-Date.now())});
+    void handle.promise.then(result=>finish(null,result),finish);
+  }
+  function check(){
+    if(done)return;
+    if(readStatus(options.settings,options.session)!=='active'){start();return;}
+    if(!notified){notified=true;try{options.onWaiting?.();}catch{}}
+    if(Date.now()+pollMs>=deadline){finish(new AgentError('BUSY','desktop'));return;}
+    timer=setTimeout(check,pollMs);timer.unref?.();
+  }
+  check();
+  return {promise,
+    cancel(){if(done)return;if(handle)handle.cancel();else finish(new AgentError('CANCELLED','desktop'));},
+    detach(){if(done)return;if(handle)handle.cancel();finish(new AgentError('DELIVERY_UNKNOWN','desktop'));}
+  };
+}
+function deferred(run){
+  let handle,cancelled=false,detached=false;
+  const promise=run().then(value=>{handle=value;if(cancelled)value.cancel();else if(detached)value.detach?.();return value.promise;});
+  return {promise,cancel(){cancelled=true;handle?.cancel();},detach(){detached=true;handle?.detach?.();}};
+}
+function startWechatAgent(options,{reachable=desktopReachable}={}) {
+  // 已选桌面对话：桌面通道仍在时交给原 owner；通道已不存在时经 app-server 接续同一对话。CLI 新建会话走本地执行路径。
+  if(options.settings.backend==='codex'&&options.session&&options.transport!=='local'){
+    if(options.recovering)return trackDesktop(options);
+    return deferred(async()=>await reachable(options.settings)?trackDesktop(options):resumeDesktopChat(options));
+  }
+  return options.recovering?{promise:Promise.reject(new AgentError('RECOVERY_UNKNOWN','desktop')),cancel(){}}:startLocalAgent(options);
+}
+module.exports={startWechatAgent,resumeDesktopChat,desktopReachable};

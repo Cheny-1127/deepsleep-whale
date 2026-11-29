@@ -12,6 +12,7 @@ const nurture = require('../../vendor/nurture.cjs');
 const {SOURCES,SOURCE_NAMES,sourceOf,sourceOfSession,eventName}=require('../shared/hook-events.cjs');
 const {createHookSettings}=require('./hook-settings.cjs');
 const {createWindows}=require('./windows.cjs');
+const zone=require('../shared/time-zone.cjs');
 const {createCursorChatOpener}=require('../clients/cursor-chat.cjs');
 const {createClaudeChatOpener,createClaudeSessions}=require('../clients/claude-chat.cjs');
 const {createCodexChatOpener}=require('../clients/codex-chat.cjs');
@@ -62,8 +63,7 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
   let planner,plannerTimer,reports,ai,aiSessions;
   const plannerNotifications=new Map();
   let eventQueue=Promise.resolve();
-  const cursorState=process.env.WHALE_CURSOR_STATE_DB||path.join(os.homedir(),'Library','Application Support','Cursor','User','globalStorage','state.vscdb');
-  const cursorChats=createCursorChatOpener({stateFile:cursorState,openExternal:url=>shell.openExternal(url)});
+  const cursorChats=createCursorChatOpener({openExternal:url=>shell.openExternal(url)});
   const claudeSessions=createClaudeSessions();
   const claudeChats=createClaudeChatOpener({openExternal:url=>shell.openExternal(url),find:id=>claudeSessions.find(id,true)});
   const codexChats=createCodexChatOpener({openExternal:url=>shell.openExternal(url)});
@@ -73,6 +73,8 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
   const modules=createModuleSettings({dataDir});
   const runtime=(id,create,readers)=>createModuleRuntime({create,readers,enabled:modules.enabled(id)});
   const hooks=createHookSettings({dataDir,cwd:path.resolve(__dirname,'../../..'),onChange:broadcast});
+  // 日程与工作报告按配置的业务时区计算日期，不跟随系统时区。
+  zone.setTimeZone(hooks.settings.timeZone);
   const shortcuts=createShortcutSettings({dataDir});
   const sidebarSettings=createSidebarSettings({dataDir});
   const petQuotaSettings=createPetQuotaSettings({dataDir});
@@ -105,7 +107,7 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
   nurture.setSaveDir(dataDir);
   nurture.load();
 
-  const windows=createWindows({snapshot,performAction,rankingSnapshot:id=>petQuota.rankingSnapshot(id),rankingRefresh:id=>petQuota.refreshRanking(id),rankingSelect:(groupId,id)=>petQuota.selectRankingGroup(groupId,id),collapseReminders:()=>{
+  const windows=createWindows({snapshot,performAction,timeZone:()=>zone.timeZone(),rankingSnapshot:id=>petQuota.rankingSnapshot(id),rankingRefresh:id=>petQuota.refreshRanking(id),rankingSelect:(groupId,id)=>petQuota.selectRankingGroup(groupId,id),collapseReminders:()=>{
     if(completionExpanded||busyExpanded||pendingExpanded||remindersExpanded) { completionExpanded=false;busyExpanded=false;pendingExpanded=false;remindersExpanded=false;broadcast(); }
   }});
   const {showPanel,showReminders,showPlanner}=windows;
@@ -184,7 +186,8 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
       if(!opened&&!unread)throw new Error('这个会话不在 Claude 桌面端，请在原终端或 IDE 中查看。');
       if(unread) {activity.markRead(noticeId);saveReminders();}
     } else if(source==='cursor') {
-      if(!known||cursorTitles.lookup(sessionId).kind!=='chat')throw new Error('无法定位这个 Cursor 聊天，可能已被删除。');
+      // 未命名或标题暂时读不到的聊天也可用深链接打开；仅子智能体会话不跳转。
+      if(!known||cursorTitles.lookup(sessionId).kind==='other')throw new Error('无法定位这个 Cursor 聊天，可能已被删除。');
       await cursorChats.open(sessionId);
       if(activity.acknowledgeCursor(sessionId))saveReminders();
     } else {
@@ -231,6 +234,11 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
       }
     } else if (['sound', 'notifications', 'showPanelOnStartup'].includes(action) && typeof value === 'boolean') {
       hooks.setPreference(action,value);
+    } else if (action === 'timeZone') {
+      hooks.setPreference('timeZone',value);zone.setTimeZone(value);
+      // 提醒时段按新时区重排，日程完成记录按新日期重新同步到日报。
+      try{planner?.reschedule();}catch{}
+      try{reports?.syncPlanner();}catch{}
     } else if (action === 'open-completion') {
       const tasks=activity.snapshot(),execution=executionSnapshot(tasks);
       const switching=(reminderView||(busyExpanded?'busy':execution.pendingCount?'pending':tasks.unread?'completed':execution.count?'busy':execution.reminderCount?'reminders':'completed'))!=='completed';

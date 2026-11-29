@@ -4,11 +4,13 @@ import {createReportGitlabView} from './report-gitlab-view.mjs';
 import {reportMarkdownHtml} from './report-markdown.mjs';
 import {createWeekHistoryView} from './report-week-history-view.mjs';
 import {createViewToggle,viewToggleHtml} from './report-view-toggle.mjs';
+import {dateKeyIn,formatIn,noonOf} from './time-zone.mjs';
 
 export function createWorkReportsView(){
   const page=document.getElementById('reports-view'),content=document.getElementById('reports-content');if(!content)return;
   const $=id=>document.getElementById('report-'+id),el=(tag,className,text)=>{const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=text;return node;};
-  const reportDate=(time=Date.now())=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(time));
+  // 报告日期按配置的业务时区计算，与后端一致，不跟随系统时区。
+  const reportDate=(time=Date.now())=>dateKeyIn(time);
   const today=()=>reportDate();
   const field=(name,label,type='text',extra='')=>`<label class="report-field">${label}<input name="${name}" type="${type}" ${extra}></label>`;
   const check=(name,label)=>`<label class="report-check"><input name="${name}" type="checkbox">${label}</label>`;
@@ -67,9 +69,9 @@ export function createWorkReportsView(){
     const anchor=today(),group=$('recent-days');
     if(anchor!==recentDaysAnchor){
       recentDaysAnchor=anchor;group.replaceChildren();
-      const noon=Date.parse(anchor+'T12:00:00+08:00'),weekday=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',weekday:'short'});
+      const noon=noonOf(anchor);
       for(let offset=6;offset>=0;offset--){
-        const time=noon-offset*86400000,date=reportDate(time),label=offset===0?'今天':offset===1?'昨天':weekday.format(new Date(time)),node=el('button','outline report-day-button');
+        const time=noon-offset*86400000,date=reportDate(time),label=offset===0?'今天':offset===1?'昨天':formatIn(time,{weekday:'short'}),node=el('button','outline report-day-button');
         node.type='button';node.dataset.date=date;node.setAttribute('aria-label',label+'，'+date);node.title=date;
         node.append(el('span','',label),el('span','report-day-date',date.slice(5).replace('-','/')));
         node.addEventListener('click',()=>{$('date').value=date;void load();});group.append(node);
@@ -78,7 +80,14 @@ export function createWorkReportsView(){
     for(const node of group.children)node.setAttribute('aria-pressed',String(node.dataset.date===$('date').value));
   }
   renderRecentDays();
-  const releaseTime=time=>new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false}).format(time);
+  let zoneToday=today();
+  addEventListener('whale-time-zone-changed',()=>{
+    const next=today();
+    if($('date').value===zoneToday)$('date').value=next;
+    if(!weekDatePinned&&$('week-date').value===zoneToday)$('week-date').value=next;
+    zoneToday=next;recentDaysAnchor='';renderRecentDays();if(!page.hidden)void load();
+  });
+  const releaseTime=time=>formatIn(time,{hour:'2-digit',minute:'2-digit',hour12:false});
   function rawEntry(entry){
     const card=el('article','ui-card report-entry');card.dataset.included=String(entry.included&&entry.sourceActive);card.dataset.entryId=entry.id;
     const head=el('div','report-entry-head'),copy=el('div'),meta=el('div','report-meta');
@@ -139,7 +148,7 @@ export function createWorkReportsView(){
     const merges=own.filter(entry=>entry.sourceMeta?.event==='merged').length;if(merges)meta.append(el('span','','MR 合并 '+merges+' 条'));
     for(const entry of planner)meta.append(sourceReference(entry,true));
     card.append(heading,meta,el('p','report-work-description'+(item.description?'':' report-work-description-empty'),item.description||'暂无工作说明，可点击编辑图标补充处理结果。'));
-    if(Number.isFinite(item.completedAt))card.append(el('p','report-note report-work-completed','功能完成：'+new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(item.completedAt)));
+    if(Number.isFinite(item.completedAt))card.append(el('p','report-note report-work-completed','功能完成：'+formatIn(item.completedAt,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})));
     if(item.releases.length){
       const latest=item.releases.at(-1),targets=[...new Set(item.releases.map(release=>release.target))].join('、');
       card.append(el('p','report-work-release-summary',`${item.releases.length} 次发布 · ${targets} · 最近 ${releaseTime(latest.time)} ${latest.kind}成功 #${latest.buildNumber}`));

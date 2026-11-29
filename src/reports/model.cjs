@@ -1,4 +1,5 @@
 'use strict';
+const zone=require('../shared/time-zone.cjs');
 const path=require('node:path');
 const {workSummary,withoutMergeNotices}=require('./work-summary.cjs');
 const {DEFAULT_AI_WEEK_TEMPLATE}=require('./ai-week.cjs');
@@ -6,7 +7,8 @@ const LEGACY_DEFAULT_TEMPLATE='# 工作周报（{{week_start}} ～ {{week_end}}�
 const DEFAULT_TEMPLATE='# 工作周报（{{week_start}} ～ {{week_end}}）\n\n## 本周工作\n{{summary}}\n\n## 问题与风险\n{{blockers}}\n\n## 下周计划\n{{next_week}}\n';
 const TOKENS=['week_start','week_end','summary','releases','blockers','next_week','details','count'];
 const text=(value,max=4000)=>typeof value==='string'?value.trim().slice(0,max):'';
-function dateKey(time=Date.now()) {return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(time));}
+// 报告日期按配置的业务时区划分（默认北京时间），不跟随系统时区。
+function dateKey(time=Date.now()) {return zone.dateKey(time);}
 function validDate(value){return typeof value==='string'&&/^20\d{2}-\d{2}-\d{2}$/.test(value)&&!Number.isNaN(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;}
 function requireDate(value){if(!validDate(value))throw Error('请选择有效日期（2000–2099）');return value;}
 function addDays(date,days){requireDate(date);const value=new Date(date+'T00:00:00Z');value.setUTCDate(value.getUTCDate()+days);return value.toISOString().slice(0,10);}
@@ -118,7 +120,7 @@ function workLine(item){
 function grouped(items){return items.length?items.map(workLine).join('\n'):'暂无记录。';}
 function weekContent(entries,date,template=DEFAULT_TEMPLATE,workGroups=[]){
   const {start,end}=reportRange(date),nextEnd=addDays(end,7),records=entries.filter(e=>e.date>=start&&e.date<=end),current=workSummary(records,workGroups,{context:entries,periodEnd:end}).items,daily=workSummary(records,workGroups,{context:entries}).items;
-  const periodStart=Date.parse(start+'T00:00:00+08:00');
+  const periodStart=zone.dayStart(start);
   const values={week_start:start,week_end:end,count:String(current.filter(e=>e.status==='done').length),
     summary:grouped(current.filter(e=>e.status==='done')),releases:grouped(current.filter(e=>e.releases.length||e.mainPublishedAt>=periodStart)),
     blockers:grouped(current.filter(e=>e.status==='blocked')),next_week:grouped(workSummary(entries.filter(e=>e.status==='planned'&&e.date>end&&e.date<=nextEnd),workGroups).items),

@@ -9,7 +9,9 @@ const {startWechatAgent}=require('../agents/wechat-agent.cjs');
 const {validateClients}=require('../agents/clients.cjs');
 const {listCodexThreads,readCodexThread}=require('../agents/codex-catalog.cjs');
 const {failureDetails,AgentError}=require('../agents/agent-error.cjs');
-const {readDesktopStatus,statusLabel}=require('../agents/codex-desktop-status.cjs');
+const {statusLabel}=require('../agents/codex-desktop-status.cjs');
+// 新版桌面端已无 IPC 状态订阅，对话状态改读本机会话记录。
+const {readChatStatus}=require('../agents/codex-rollout-status.cjs');
 const {isDesktopCheckpoint}=require('../agents/codex-desktop.cjs');
 const {normalizeQuestions}=require('../agents/user-input.cjs');
 const {createTitleReader}=require('../clients/chat-metadata.cjs');
@@ -51,7 +53,7 @@ function replyParts(text) {
   // 编号也占消息长度；预留空间后再分段，原文和编号一同持久化以供断点重投。
   return splitText(value,1768).map((part,index,all)=>`【结果 ${index+1}/${all.length}】\n\n${part}`);
 }
-function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThreads=listCodexThreads,readThread=readCodexThread,readStatus=readDesktopStatus,discoverClients=discoverRunningClients,onChange=()=>{},loginDelay=1000,pollDelay=500,questionTimeoutMs=300000,execution,validateAccount=()=>{},loginTokens=()=>[],userInfo,normalizeAvatar}) {
+function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThreads=listCodexThreads,readThread=readCodexThread,readStatus=readChatStatus,discoverClients=discoverRunningClients,onChange=()=>{},loginDelay=1000,pollDelay=500,questionTimeoutMs=300000,execution,validateAccount=()=>{},loginTokens=()=>[],userInfo,normalizeAvatar}) {
   let state,loadError='',status='disconnected',error='',deliveryError='',failedDeliveryId='',deliveryRetryAt=0,deliveryFailures=0,qr=null,loginController,pollController,closed=false,active=null,flushing=false;
   const approvals=new Map(),inputs=new Map();
   const titleReaders=new Map();

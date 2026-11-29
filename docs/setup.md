@@ -260,7 +260,7 @@ Sub2API v0.2.17 使用系统设置中的单个全局管理员 Key，没有可配
 | `CODEX_HOME` | Codex 配置目录，也用于全局 Archery MCP 配置查找 | `~/.codex`；微信自定义实例可单独指定目录 |
 | `WHALE_DATA_DIR` | 桌宠数据与事件 socket 目录 | `~/Library/Application Support/deepsleep-whale-pet/` |
 | `WHALE_CURSOR_HOME` | Cursor Hooks 配置目录 | `~/.cursor` |
-| `WHALE_CURSOR_STATE_DB` | Cursor 聊天跳转使用的状态库路径 | `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` |
+| `WHALE_CURSOR_STATE_DB` | 读取 Cursor 聊天标题使用的状态库路径 | `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` |
 
 终端变量只对继承该环境的进程生效。额度及工作报告配置可直接保存在项目 `.env`，不要求终端导出变量；已有同名进程变量优先。其他模块依赖自定义环境或代理时，仍从已配置的终端运行 `npm start`。改动配置后正常退出并重启，避免复用已启动的实例。
 

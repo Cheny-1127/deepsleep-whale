@@ -1,8 +1,9 @@
 'use strict';
+const zone=require('../shared/time-zone.cjs');
 const {mrReference,createLifecycle,applyPhases}=require('./work-lifecycle.cjs');
 // Jenkins 发布记录已停用，旧数据中的此类来源不再进入报告。
 const active=e=>!e.removed&&e.sourceActive!==false&&e.included!==false&&e.source!=='jenkins';
-const eventTime=e=>[e.sourceMeta?.releasedAt,e.sourceMeta?.completedAt,e.sourceMeta?.committedAt].find(Number.isFinite)||Date.parse(e.date+'T00:00:00+08:00');
+const eventTime=e=>[e.sourceMeta?.releasedAt,e.sourceMeta?.completedAt,e.sourceMeta?.committedAt].find(Number.isFinite)||zone.dayStart(e.date);
 const order=(a,b)=>a.time-b.time||a.key.localeCompare(b.key);
 const cleanTitle=value=>String(value||'').trim().replace(/^(?:feat|fix|perf|refactor|chore|docs|test|build|ci|style|revert)(?:\([^\n)]*\))?!?[:：]\s*/i,'');
 // 只过滤整行的系统合并提示；带后续业务问题的说明和保存的原始内容保持不变。

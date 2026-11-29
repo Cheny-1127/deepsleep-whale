@@ -1,7 +1,10 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {createPlanner,DEFAULT_WORK_TIME}=require('../src/app/planner.cjs');
-const at=text=>+new Date(text); // 使用本地日历，与应用的本机工作时段一致。
+const zone=require('../src/shared/time-zone.cjs');
+// 既有用例以本机时钟书写时间；把业务时区设为本机时区，保证在任何系统时区下都验证同一套日历逻辑。
+zone.setTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+const at=text=>+new Date(text);
 function fixture(t,time='2026-10-26T10:00:00') {
   const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'whale-planner-')),notices=[],finished=[];
   let current=at(time);
@@ -331,4 +334,38 @@ test('到期提醒先列出没有处理时长的，再列出有处理时长的',
   f.add({title:'喝水',processMinutes:0});
   f.time('2026-10-26T10:02:00');
   assert.deepEqual(f.p.summary().active.map(item=>item.title),['喝水','闭眼休息']);
+});
+
+test('日程按配置的业务时区划分日期和提醒时段，不跟随系统时区',t=>{
+  const previous=zone.timeZone();zone.setTimeZone('Asia/Shanghai');t.after(()=>zone.setTimeZone(previous));
+  const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'whale-planner-zone-'));t.after(()=>fs.rmSync(dataDir,{recursive:true,force:true}));
+  // 太平洋时间 11-27 18:00 即北京时间 11-28（周六）10:00。
+  let current=Date.parse('2026-11-27T18:00:00-08:00');
+  const planner=createPlanner({dataDir,now:()=>current});
+  assert.equal(planner.snapshot().today,'2026-11-28');assert.equal(planner.snapshot().timeZone,'Asia/Shanghai');
+  planner.action('save-task',{title:'写周报',deadline:'tomorrow'});
+  assert.equal(planner.snapshot().tasks[0].dueDate,'2026-11-29','相对期限按北京时间的今天计算');
+  planner.action('toggle-task',{id:planner.snapshot().tasks[0].id,completed:true});
+  assert.equal(planner.action('history',{date:'2026-11-28'}).items.length,1,'完成日期按北京时间记为 11-28');
+  // 默认工作日 10:00–19:00：北京时间周六不提醒，下一次从北京时间周一 10:00 起算。
+  planner.action('save-reminder',{title:'喝水',mode:'interval',intervalMinutes:30,processMinutes:0,fixedTimes:[]});
+  const run=planner.snapshot().reminders[0].run;
+  assert.equal(run.windowStart,Date.parse('2026-11-30T10:00:00+08:00'));assert.equal(run.windowEnd,Date.parse('2026-11-30T19:00:00+08:00'));
+  // 补记完成日期取北京时间当天 0 点。
+  planner.action('save-task',{title:'补记',deadline:'none',status:'done',completedDate:'2026-11-27'});
+  assert.equal(planner.snapshot().tasks[1].completedAt,Date.parse('2026-11-27T00:00:00+08:00'));
+});
+
+test('时区变化后（含升级前按系统时区安排的旧数据）首次计时即按新时区重排提醒',t=>{
+  const previous=zone.timeZone();t.after(()=>zone.setTimeZone(previous));
+  const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'whale-planner-rezone-'));t.after(()=>fs.rmSync(dataDir,{recursive:true,force:true}));
+  const current=Date.parse('2026-11-30T09:00:00+08:00');
+  zone.setTimeZone('America/Los_Angeles');
+  const first=createPlanner({dataDir,now:()=>current});
+  first.action('save-reminder',{title:'喝水',mode:'interval',intervalMinutes:30,processMinutes:0,fixedTimes:[]});
+  assert.equal(first.snapshot().reminders[0].run.windowStart,Date.parse('2026-11-30T10:00:00-08:00'));
+  zone.setTimeZone('Asia/Shanghai');
+  const second=createPlanner({dataDir,now:()=>current});second.tick();
+  const run=second.snapshot().reminders[0].run;
+  assert.equal(run.windowStart,Date.parse('2026-11-30T10:00:00+08:00'));assert.equal(second.snapshot().timeZone,'Asia/Shanghai');
 });

@@ -38,3 +38,15 @@ test('failed or invalid startup preference saves preserve both memory and the ex
   assert.throws(() => settings.setPreference('showPanelOnStartup', 'false'), /偏好设置/);
   assert.throws(() => settings.setPreference('unknown', false), /偏好设置/);
 });
+
+test('business time zone defaults to Beijing, survives reload, and rejects invalid zones', t => {
+  const f = fixture(t);
+  assert.equal(f.create().settings.timeZone, 'Asia/Shanghai', '不跟随系统时区');
+  const settings = f.create();
+  settings.setPreference('timeZone', 'America/Los_Angeles');
+  assert.equal(f.create().settings.timeZone, 'America/Los_Angeles');
+  assert.throws(() => settings.setPreference('timeZone', 'Mars/Base'), /无效的偏好设置/);
+  assert.throws(() => settings.setPreference('timeZone', true), /无效的偏好设置/);
+  fs.writeFileSync(path.join(f.dir, 'settings.json'), JSON.stringify({timeZone:'Not/AZone'}));
+  assert.equal(f.create().settings.timeZone, 'Asia/Shanghai', '损坏的时区值回退为北京时间');
+});

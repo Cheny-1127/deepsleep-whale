@@ -7,6 +7,7 @@ const { createCodexConfig, createCursorConfig, createClaudeConfig } = require('.
 const { unknown, readCodex, readCursor, readClaude, findCodex } = require('../hooks/availability.cjs');
 const { prepareCursorChange } = require('../hooks/cursor-settings.cjs');
 const { prepareClaudeChange } = require('../hooks/claude-settings.cjs');
+const { DEFAULT_TIME_ZONE, validTimeZone } = require('../shared/time-zone.cjs');
 
 // 用户级配置文件由桌宠在开启总开关时补齐的来源；Codex 的配置和信任始终只读。
 const MANAGED = {
@@ -20,7 +21,7 @@ const targetOf = source => source === 'codex' ? path.join(process.env.CODEX_HOME
 
 // 应用层协调“客户端可用能力”和“桌宠接收偏好”，不把本地开关当作客户端授权。
 function createHookSettings({ dataDir, cwd, onChange }) {
-  let settings = { sound:false, notifications:true, showPanelOnStartup:true, sources:{ codex:true, cursor:false, claude:false }, events:{} };
+  let settings = { sound:false, notifications:true, showPanelOnStartup:true, timeZone:DEFAULT_TIME_ZONE, sources:{ codex:true, cursor:false, claude:false }, events:{} };
   const settingsFile = path.join(dataDir, 'settings.json');
   const hookNode = [process.env.npm_node_execpath, ...(process.env.PATH || '').split(path.delimiter).filter(Boolean).map(dir => path.join(dir, 'node'))]
     .find(file => { try { return file && fs.statSync(file).isFile() && fs.accessSync(file, fs.constants.X_OK) === undefined && fs.realpathSync(file) !== fs.realpathSync(process.execPath); } catch { return false; } });
@@ -35,6 +36,8 @@ function createHookSettings({ dataDir, cwd, onChange }) {
     for (const source of Object.keys(MANAGED)) savedEnabled[source] = saved.sources?.[source];
     // 白名单读取偏好，忽略旧版外观字段，避免历史配置覆盖当前界面协议。
     for (const key of ['sound', 'notifications', 'showPanelOnStartup']) if (typeof saved[key] === 'boolean') settings[key] = saved[key];
+    // 日程与工作报告使用的业务时区，不跟随系统时区；无效或缺失时保持北京时间。
+    if (validTimeZone(saved.timeZone)) settings.timeZone = saved.timeZone;
     for (const source of SOURCES) if (typeof saved.sources?.[source] === 'boolean') settings.sources[source] = saved.sources[source];
     for (const adapter of adapters) settings.events[adapter.id] = Object.fromEntries(adapter.mappings.map(item => [item.event, saved.events?.[adapter.id]?.[item.event] !== false]));
   } catch {} // 首次启动或偏好文件不可读时使用默认值，不在启动时覆盖原文件。
@@ -89,7 +92,7 @@ function createHookSettings({ dataDir, cwd, onChange }) {
     get settings() { return settings; },
     adapters, availability, refresh, update,
     setPreference(key, value) {
-      if (!['sound', 'notifications', 'showPanelOnStartup'].includes(key) || typeof value !== 'boolean') throw new Error('无效的偏好设置');
+      if (key === 'timeZone' ? !validTimeZone(value) : !['sound', 'notifications', 'showPanelOnStartup'].includes(key) || typeof value !== 'boolean') throw new Error('无效的偏好设置');
       const next = {...settings, [key]:value};
       // 先原子落盘再更新内存，保存失败时界面仍能回退到上一次有效设置。
       fs.writeFileSync(settingsFile + '.tmp', JSON.stringify(next), {mode:0o600});

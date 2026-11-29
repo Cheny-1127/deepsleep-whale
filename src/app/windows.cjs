@@ -6,7 +6,7 @@ const {createPetRanking}=require('./pet-ranking.cjs');
 const {createPetStorage}=require('./pet-storage.cjs');
 
 // 此模块只负责 Electron 窗口、菜单和拖动；任务状态和交互规则由应用层传入。
-function createWindows({ snapshot, performAction, collapseReminders, rankingSnapshot, rankingRefresh, rankingSelect }) {
+function createWindows({ snapshot, performAction, collapseReminders, rankingSnapshot, rankingRefresh, rankingSelect, timeZone = () => '' }) {
   let panel, pet, tray, accountPanel, accountLoading, accountData, accountResolve, accountSequence = 0, quitting = false;
   let dragOrigin=null,petInteractive=false,ignoredMouse;
   const fromPet=event=>Boolean(pet&&!pet.isDestroyed()&&event.sender===pet.webContents&&event.senderFrame===pet.webContents.mainFrame);
@@ -35,7 +35,8 @@ function createWindows({ snapshot, performAction, collapseReminders, rankingSnap
       acceptFirstMouse:true,webPreferences:preferences() });
     panel.on('page-title-updated', event => { event.preventDefault(); panel.setTitle(''); });
     protect(panel);
-    panel.loadFile(path.join(__dirname, '../ui/index.html'));
+    // 页面初始化即按业务时区计算“今天”，不必等首个状态广播。
+    panel.loadFile(path.join(__dirname, '../ui/index.html'), { query:{ tz:timeZone() } });
     panel.on('close', event => { if (!quitting) { event.preventDefault(); panel.hide(); } });
   }
   function showPanel() {

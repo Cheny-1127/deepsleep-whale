@@ -1,4 +1,5 @@
 'use strict';
+const zone=require('../shared/time-zone.cjs');
 const {isMergeCommit}=require('./commit-authorship.cjs');
 const active=entry=>!entry.removed&&entry.sourceActive!==false&&entry.included!==false&&entry.source!=='jenkins';
 const featureBranch=value=>typeof value==='string'&&value.length<=500&&/^(?:feat(?:ure)?|hotfix)[/-]/i.test(value)&&!/[\0\r\n]/.test(value);
@@ -83,7 +84,7 @@ function createLifecycle(entries){
     for(const at of times)mainSeen.set(value.key,Math.min(mainSeen.get(value.key)??Infinity,at));
   }
   function state(mr,date){
-    const end=Date.parse(date+'T23:59:59.999+08:00'),reference=resolvedMr(mr),key=reference.url?'mr:'+reference.url:mr.key;
+    const end=zone.dayEnd(date),reference=resolvedMr(mr),key=reference.url?'mr:'+reference.url:mr.key;
     const mainPublishedAt=automaticReleaseProject(reference)&&releaseMerge(reference)&&reference.mergedAt<=end?reference.mergedAt:undefined;
     if(mainPublishedAt!==undefined)return {phase:'completed',badge:'已发布',completedAt:mainPublishedAt,mainPublishedAt};
     const seenAt=mainSeen.get(key);if(seenAt<=end)return {phase:'completed',badge:'已发布',completedAt:seenAt,mainPublishedAt:seenAt};

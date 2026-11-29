@@ -1,12 +1,14 @@
 import {createSelectView} from './select-view.mjs';
 import {showView} from './hooks-view.mjs';
 import {confirmAction} from './confirm-dialog.mjs';
+import {formatIn,dateKeyIn} from './time-zone.mjs';
 const $=id=>document.getElementById('planner-'+id);
 const el=(tag,className,text)=>{const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=text;return node;};
 const button=(text,run,className='outline')=>{const node=el('button',className,text);node.type='button';node.addEventListener('click',run);return node;};
-const dateTime=value=>new Date(value).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
-const dateOnly=value=>new Date(value).toLocaleDateString('zh-CN',{year:'numeric',month:'numeric',day:'numeric'});
-const calendarDate=value=>new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value));
+// 时间与日期按配置的业务时区显示，与日程后端一致，不跟随系统时区。
+const dateTime=value=>formatIn(value,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
+const dateOnly=value=>formatIn(value,{year:'numeric',month:'numeric',day:'numeric'});
+const calendarDate=value=>dateKeyIn(value);
 const remaining=value=>{const seconds=Math.max(0,Math.ceil((value-Date.now())/1000));return `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;};
 const taskStatuses=[{value:'pending',label:'待处理'},{value:'processing',label:'处理中'},{value:'done',label:'处理完成'}];
 const taskPlanLabel=task=>task.startDate?(task.dueDate?`计划：${task.startDate} 至 ${task.dueDate}`:`计划开始：${task.startDate} · 结束未定`):task.dueDate?'计划结束：'+task.dueDate:'未排期';
@@ -300,6 +302,8 @@ export function createPlannerView() {
     if(data&&summary.today!==data.today){data.today=summary.today;renderLists();}
     for(const clock of container.querySelectorAll('[data-ends]'))clock.textContent='剩余 '+remaining(Number(clock.dataset.ends));
   }
+  // 时区变化后重新读取快照，按新时区的“今天”和时段刷新列表。
+  addEventListener('whale-time-zone-changed',()=>{if(data){listKey='';void refresh();}});
   if(container)window.whale.showPlanner(()=>{showView('planner');$('view').scrollIntoView({block:'start'});});
   return {render};
 }

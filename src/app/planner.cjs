@@ -1,5 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
+// 日期与提醒时段按配置的业务时区计算，不跟随系统时区。
+const zone=require('../shared/time-zone.cjs');
 const MINUTE=60000;
 const DEFAULT_WORK_TIME={days:[1,2,3,4,5],periods:[{start:'10:00',end:'19:00'}]};
 const clone=value=>structuredClone(value);
@@ -41,10 +43,7 @@ function setTaskStatus(state,item,status,time,completedDate) {
   }
 }
 const isAllDay=schedule=>schedule.periods.length===1&&schedule.periods[0].start==='00:00'&&schedule.periods[0].end==='24:00';
-function dateKey(time) {
-  const date=new Date(time),pad=n=>String(n).padStart(2,'0');
-  return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())}`;
-}
+function dateKey(time) {return zone.dateKey(time);}
 function minutes(value,end=false) {
   if(typeof value!=='string'||!/^\d{2}:\d{2}$/.test(value))throw Error('请填写有效时间');
   const [h,m]=value.split(':').map(Number);
@@ -61,25 +60,24 @@ function workTime(value) {
   for(let i=1;i<periods.length;i++)if(minutes(periods[i].start)<minutes(periods[i-1].end,true))throw Error('提醒时段不能重叠');
   return {days:[...value.days].sort((a,b)=>a-b),periods};
 }
-// 按本地日历构造边界，周末、月末及夏令时不使用固定 24 小时相加。
+// 按业务时区的日历构造边界，周末、月末及夏令时不使用固定 24 小时相加。
 function windows(schedule,now,continuous=true) {
-  const result=[],day=new Date(now);day.setHours(0,0,0,0);
+  const result=[];let day=dateKey(now);
   const allDay=continuous&&isAllDay(schedule);
   // 全天按连续的允许日期合并；本周一到周五是一个时段，周末仍会切断。
-  if(allDay&&schedule.days.length<7&&schedule.days.includes(day.getDay()))for(let i=0;i<6;i++) {
-    const previous=new Date(day);previous.setDate(previous.getDate()-1);
-    if(!schedule.days.includes(previous.getDay()))break;
-    day.setTime(+previous);
+  if(allDay&&schedule.days.length<7&&schedule.days.includes(zone.weekday(day)))for(let i=0;i<6;i++) {
+    const previous=zone.addDays(day,-1);
+    if(!schedule.days.includes(zone.weekday(previous)))break;
+    day=previous;
   }
   for(let i=0;i<(allDay?15:9);i++) {
-    const date=new Date(day);date.setDate(day.getDate()+i);
-    if(!schedule.days.includes(date.getDay()))continue;
+    const date=zone.addDays(day,i);
+    if(!schedule.days.includes(zone.weekday(date)))continue;
     for(const period of schedule.periods) {
-      const start=new Date(date),end=new Date(date),a=minutes(period.start),b=minutes(period.end,true);
-      start.setHours(Math.floor(a/60),a%60,0,0);end.setHours(Math.floor(b/60),b%60,0,0);
+      const start=zone.zonedTime(date,minutes(period.start)),end=zone.zonedTime(date,minutes(period.end,true));
       const last=result.at(-1);
-      if(allDay&&last?.end===+start)last.end=+end;
-      else result.push({start:+start,end:+end});
+      if(allDay&&last?.end===start)last.end=end;
+      else result.push({start,end});
     }
   }
   return result.filter(window=>window.end>now);
@@ -110,10 +108,10 @@ function nextRun(reminder,state,now,anchor=now) {
       if(dueAt<window.end)return {state:'scheduled',dueAt,windowStart:window.start,windowEnd:window.end,token:randomUUID()};
     } else {
       for(const time of reminder.fixedTimes) {
-        const date=new Date(window.start),n=minutes(time);date.setHours(Math.floor(n/60),n%60,0,0);
-        if(+date>anchor&&+date>=window.start&&+date<window.end) {
-          const bounds=allowed.find(w=>+date>=w.start&&+date<w.end);
-          return {state:'scheduled',dueAt:+date,windowStart:bounds.start,windowEnd:bounds.end,token:randomUUID()};
+        const at=zone.zonedTime(dateKey(window.start),minutes(time));
+        if(at>anchor&&at>=window.start&&at<window.end) {
+          const bounds=allowed.find(w=>at>=w.start&&at<w.end);
+          return {state:'scheduled',dueAt:at,windowStart:bounds.start,windowEnd:bounds.end,token:randomUUID()};
         }
       }
     }
@@ -122,15 +120,15 @@ function nextRun(reminder,state,now,anchor=now) {
 }
 function validDate(value) {
   if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
-  const [y,m,d]=value.split('-').map(Number),date=new Date(y,m-1,d);
-  return y>=2000&&y<=2100&&dateKey(date)===value;
+  const [y]=value.split('-').map(Number);
+  return y>=2000&&y<=2100&&zone.validDate(value);
 }
 function completionTime(date,current,time) {
   if(date===undefined)return current??time;
   if(!validDate(date)||date>dateKey(time))throw Error('请选择不晚于今天的有效实际完成日期');
   const previous=current??time;
   // 只补记日期时不推测具体时刻；同一天原有的精确完成时间保持不变。
-  return dateKey(previous)===date?previous:+new Date(date+'T00:00:00');
+  return dateKey(previous)===date?previous:zone.dayStart(date);
 }
 function taskInput(value,now) {
   const title=typeof value?.title==='string'?value.title.trim():'',notes=value?.notes??'';
@@ -144,7 +142,7 @@ function taskInput(value,now) {
   if(value.deadline!=='none') {
     if(value.deadline==='date') {if(!validDate(value.dueDate))throw Error('请选择有效的计划结束日期');dueDate=value.dueDate;}
     // 相对期限只在保存时换算一次，之后读取和重启均使用固定日期。
-    else {const day=new Date(now);day.setDate(day.getDate()+({today:0,tomorrow:1,week:7}[value.deadline]));dueDate=dateKey(day);}
+    else dueDate=zone.addDays(dateKey(now),{today:0,tomorrow:1,week:7}[value.deadline]);
   }
   if(startDate&&dueDate&&startDate>dueDate)throw Error('计划结束日期不能早于开始日期');
   return {title,category:categoryOf(value.category),notes,startDate,dueDate};
@@ -190,6 +188,8 @@ function createPlanner({dataDir,now=()=>Date.now(),onChange=()=>{},onDue=()=>{},
   let writeError='';
   function save(next) {
     if(error)throw Error(error);
+    // 记录安排提醒时使用的业务时区，之后时区变化（含升级前按系统时区安排的旧数据）可自动重排。
+    next.timeZone=zone.timeZone();
     const serialized=JSON.stringify(next);
     if(Buffer.byteLength(serialized)>32*1024*1024)throw Error('日程数据超过 32 MiB，请备份并整理历史后重试');
     // 先写临时文件并替换成功，再发布内存状态；落盘失败不能消费本轮 token 或进度。
@@ -199,6 +199,7 @@ function createPlanner({dataDir,now=()=>Date.now(),onChange=()=>{},onDue=()=>{},
   }
   function tick() {
     if(error)return;
+    if(state.timeZone!==zone.timeZone()){reschedule();return;}
     const time=now(),next={...state,reminders:clone(state.reminders)},due=[],finished=[];let changed=false;
     for(const reminder of next.reminders) {
       if(!reminder.enabled)continue;
@@ -231,7 +232,7 @@ function createPlanner({dataDir,now=()=>Date.now(),onChange=()=>{},onDue=()=>{},
   // 广播给桌宠的摘要不含待办、备注或完整设置；小屋通过受限 IPC 单独读取快照。
   function summary() {
     const time=now();
-    return {revision,now:time,today:dateKey(time),notifications:state.notifications,error:error||writeError,active:error?[]:state.reminders.filter(item=>item.enabled&&item.run&&time>=item.run.windowStart&&time<item.run.windowEnd&&['waiting','processing'].includes(item.run.state)).map(({id,title,processMinutes,run})=>({id,title,processMinutes,...clone(run)})).sort((a,b)=>(a.processMinutes>0)-(b.processMinutes>0))};
+    return {revision,now:time,today:dateKey(time),timeZone:zone.timeZone(),notifications:state.notifications,error:error||writeError,active:error?[]:state.reminders.filter(item=>item.enabled&&item.run&&time>=item.run.windowStart&&time<item.run.windowEnd&&['waiting','processing'].includes(item.run.state)).map(({id,title,processMinutes,run})=>({id,title,processMinutes,...clone(run)})).sort((a,b)=>(a.processMinutes>0)-(b.processMinutes>0))};
   }
   function snapshot(){const {completedTasks,...current}=state;return {...clone(current),historyCount:completionHistory(state).length,...summary(),today:dateKey(now())};}
   function action(name,value) {
@@ -297,6 +298,12 @@ function createPlanner({dataDir,now=()=>Date.now(),onChange=()=>{},onDue=()=>{},
     } else throw Error('不支持的日程操作');
     save(next);return snapshot();
   }
-  return {snapshot,summary,tick,action,isAllowed(id){const item=state.reminders.find(item=>item.id===id),time=now();return Boolean(item?.enabled&&windows(scheduleOf(item,state),time).some(w=>time>=w.start&&time<w.end));}};
+  // 业务时区变更后按新日历重新安排各提醒的本轮时段。
+  function reschedule(){
+    if(error)return;const time=now(),next=clone(state);
+    for(const item of next.reminders)item.run=item.enabled?nextRun(item,next,time):null;
+    save(next);
+  }
+  return {snapshot,summary,tick,action,reschedule,isAllowed(id){const item=state.reminders.find(item=>item.id===id),time=now();return Boolean(item?.enabled&&windows(scheduleOf(item,state),time).some(w=>time>=w.start&&time<w.end));}};
 }
 module.exports={createPlanner,DEFAULT_WORK_TIME,dateKey};

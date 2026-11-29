@@ -1,4 +1,5 @@
 'use strict';
+const zone=require('../shared/time-zone.cjs');
 const fs=require('node:fs'),path=require('node:path'),{randomUUID,createHash}=require('node:crypto');
 const {text,dateKey,requireDate,addDays,weekRange,reportRange,reportKey,defaultSettings,settingsInput,entryInput,workGroupsInput,workMatchTitlesInput,dismissedMatchesInput,active,weekContent,dailyContent}=require('../reports/model.cjs');
 const {archiveReport}=require('../reports/archive.cjs');
@@ -62,7 +63,7 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
   function collected(date){return state.collectedDays[date]===collectionScope();}
   function rememberCollectedDays(next,since,until){
     if(!Number.isFinite(since)||!Number.isFinite(until)||until<since||until-since>90*86400000)return;
-    const scope=collectionScope(next.settings),first=Date.parse(dateKey(since)+'T00:00:00+08:00');
+    const scope=collectionScope(next.settings),first=zone.dayStart(dateKey(since));
     for(let start=first;start+86400000-1<=until;start+=86400000)if(start>=since)next.collectedDays[dateKey(start)]=scope;
   }
   function dayWork(date,next=state){return workSummary(next.entries.filter(entry=>entry.date===date),next.workGroups,{context:next.entries});}
@@ -131,9 +132,9 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
   function schedule(){clock.clearTimeout(timer);if(started&&!closed&&enabled){timer=clock.setTimeout(()=>void runScheduled(),state.settings.intervalMinutes*60000);timer?.unref?.();}}
   function scheduleDaily(){
     clock.clearTimeout(dailyTimer);if(!started||closed||!enabled)return;
-    const current=now(),today=dateKey(current),noon=Date.parse(today+'T12:00:00+08:00');
+    const current=now(),today=dateKey(current),noon=zone.zonedTime(today,720);
     const due=current>=noon&&!collected(addDays(today,-1));
-    const delay=current<noon?noon-current:due?Math.min(state.settings.intervalMinutes,15)*60000:Date.parse(addDays(today,1)+'T12:00:00+08:00')-current;
+    const delay=current<noon?noon-current:due?Math.min(state.settings.intervalMinutes,15)*60000:zone.zonedTime(addDays(today,1),720)-current;
     dailyTimer=clock.setTimeout(()=>void runDailyCollection(),delay);dailyTimer?.unref?.();
   }
   function collect(date){
@@ -143,8 +144,8 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
     if(gitlabConnecting)return Promise.reject(Error('正在连接 GitLab，请稍后采集'));
     const currentTime=now();if(date&&date>dateKey(currentTime))return Promise.reject(Error('未来日期尚无采集数据，请选择今天或之前的日期'));
     const settings=clone(state.settings),epoch=generation;controller=new AbortController();const signal=controller.signal;
-    // 手动更新按选中日的上海时间划界，自动采集才使用配置的回溯窗口。
-    const until=date?Math.min(currentTime,Date.parse(date+'T23:59:59.999+08:00')):currentTime,since=date?Date.parse(date+'T00:00:00+08:00'):until-settings.lookbackDays*86400000;
+    // 手动更新按选中日在业务时区的日界划分，自动采集才使用配置的回溯窗口。
+    const until=date?Math.min(currentTime,zone.dayEnd(date)):currentTime,since=date?zone.dayStart(date):until-settings.lookbackDays*86400000;
     collectingDate=date||null;
     flight=Promise.resolve().then(async()=>{
       const plannerReady=!settings.syncPlanner||syncPlanner(date);const results=[];let environment;
@@ -187,7 +188,7 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
       const metadata=new Map();
       for(const {source,entries} of groups.values()){
         if(signal.aborted||closed||!enabled||epoch!==generation)throw fail('历史提交关联已取消');
-        const items=await gitlabCollector(source,{since:Date.parse(date+'T00:00:00+08:00'),until:Date.parse(addDays(date,1)+'T00:00:00+08:00')-1,signal,connection,authors:settings.gitlabAuthors,authorMode:settings.gitlabAuthorMode,authorNames:settings.gitlabAuthorNames,fetchImpl:gitlabFetchImpl,now});
+        const items=await gitlabCollector(source,{since:zone.dayStart(date),until:zone.dayEnd(date),signal,connection,authors:settings.gitlabAuthors,authorMode:settings.gitlabAuthorMode,authorNames:settings.gitlabAuthorNames,fetchImpl:gitlabFetchImpl,now});
         if(!Array.isArray(items)||items.length>2000)throw fail('历史提交核对返回的数据不完整');
         for(const old of entries){
           const fresh=items.find(item=>item.sourceKey===old.sourceKey&&item.sourceMeta?.sha===old.sourceMeta.sha&&item.sourceMeta.mrChecked===true);
@@ -304,7 +305,7 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
       if(flight)await flight;
       if(closed||!enabled||epoch!==generation)return;
       const current=now(),today=dateKey(current),yesterday=addDays(today,-1);
-      if(current>=Date.parse(today+'T12:00:00+08:00')&&!collected(yesterday))await collect(yesterday);
+      if(current>=zone.zonedTime(today,720)&&!collected(yesterday))await collect(yesterday);
     }).catch(failure=>{if(closed||!enabled||epoch!==generation)return;error=/保存失败/.test(failure.message)?failure.message:'日报自动补采集未完成，请检查工作报告配置后重试。';onChange();})
       .finally(()=>{dailyFlight=null;scheduleDaily();});return dailyFlight;
   }

@@ -1,5 +1,7 @@
 'use strict';
 import { createSidebarView, updateSidebarStatus } from './sidebar-view.mjs';
+import { setUiTimeZone } from './time-zone.mjs';
+import { createSelectView } from './select-view.mjs';
 import { createHookSettingsView, showView } from './hooks-view.mjs';
 import { createReminderView } from './reminders-view.mjs';
 import { createWechatView } from './wechat-view.mjs';
@@ -183,6 +185,8 @@ function render(data) {
   $('notifications').checked=data.settings.notifications;
   $('sound').checked=data.settings.sound;
   $('show-panel-on-startup').checked=data.settings.showPanelOnStartup;
+  if(timeZoneSelect&&data.settings.timeZone)renderTimeZones(data.settings.timeZone);
+  setUiTimeZone(data.settings.timeZone);
   $('demo-label').hidden=!data.demo;
   $('cycle').textContent=data.cycle?'■ 停止连播':'▶ 连播日常动作';
   $('cycle').setAttribute('aria-pressed',String(data.cycle));
@@ -193,6 +197,29 @@ function render(data) {
   $('connection-detail').textContent=data.bridgeError || (data.activity.count?`工作中 ${data.activity.working} 个 · 权限检查 ${data.activity.pending} 个`:'提醒桥已就绪，配置客户端 Hooks 后自动联动。');
   const last=data.activity.last;
   $('task-line').textContent=last?`最近事件：${last.hook_event_name} · 会话 ${last.session_id.slice(0,8)} · ${new Date(last.time).toLocaleTimeString('zh-CN')}`:'尚未收到 Hooks 事件；下方按钮仅演示动画。';
+}
+// 时区名称后附当前 UTC 偏移（如 GMT+8），夏令时地区随日期自动更新。
+function zoneOffset(zone) {
+  try {
+    const name=new Intl.DateTimeFormat('en-US',{timeZone:zone,timeZoneName:'shortOffset'}).formatToParts(new Date()).find(part=>part.type==='timeZoneName')?.value||'';
+    return name==='GMT'?'GMT+0':name;
+  } catch { return ''; }
+}
+const TIME_ZONES=[['Asia/Shanghai','北京时间'],['Asia/Hong_Kong','香港'],['Asia/Tokyo','东京'],['Asia/Singapore','新加坡'],['Europe/London','伦敦'],['Europe/Berlin','柏林'],
+  ['America/New_York','美东'],['America/Chicago','美中'],['America/Los_Angeles','美西太平洋'],['UTC','UTC']];
+let timeZoneSaving=false;
+const timeZoneSelect=$('time-zone-picker')?createSelectView({picker:$('time-zone-picker'),trigger:$('time-zone-trigger'),options:$('time-zone-options'),label:$('time-zone-selected'),
+  onChange:async value=>{
+    if(value===lastData?.settings.timeZone)return;
+    const error=$('startup-settings-error');error.hidden=true;timeZoneSaving=true;renderTimeZones(lastData.settings.timeZone);
+    try {render(await window.whale.action('timeZone',value));}
+    catch {error.textContent='时区保存失败，请重试。';error.hidden=false;}
+    finally {timeZoneSaving=false;renderTimeZones(lastData.settings.timeZone);}
+  }}):null;
+function renderTimeZones(current) {
+  // 已保存但不在常用列表中的时区仍显示为可选项。
+  const zones=TIME_ZONES.some(([value])=>value===current)?TIME_ZONES:[...TIME_ZONES,[current,current]];
+  timeZoneSelect.render({value:current,disabled:timeZoneSaving,items:zones.map(([value,name])=>{const offset=zoneOffset(value);return {value,label:offset?`${name} (${offset})`:name};})});
 }
 async function action(name,value) { try { render(await window.whale.action(name,value)); } catch { $('speech').textContent='操作没有保存，请重新试一下。'; } }
 document.querySelectorAll('[data-action]').forEach(button=>button.addEventListener('click',()=>action(button.dataset.action)));
