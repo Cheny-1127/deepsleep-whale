@@ -8,33 +8,42 @@ const INTERVAL_MS=5*60*1000;
 function createArcheryPending({readConfig=readArcheryConfig,createClient=createArcheryMcp,confirmApproval=async()=>false,confirmRejection=async()=>false,confirmExecution=async()=>false,
   confirmLargeDetail=async()=>false,cache=createArcheryCache(),
   clock={now:()=>Date.now(),setTimeout,clearTimeout},intervalMs=INTERVAL_MS,settingsFile}={}) {
-  let closed=false,timer,flight=null,controller,client=null,config=null,page=1,enabled=true;
-  let moduleEnabled=true,moduleGeneration=0,approving=false;
-  let items=[],hasMore=false,sourceTotal=null,lastChecked=null,state='idle',error='',notice='';
+  // flight 只代表列表刷新；审核、执行与详情按工单编号各自进行，不再阻塞其他工单。
+  let closed=false,timer,flight=null,controller,client=null,config=null,page=1,enabled=true,live=false;
+  let moduleEnabled=true,moduleGeneration=0,confirmingId=null;
+  let items=[],hasMore=false,sourceTotal=null,lastChecked=null,state='idle',error='';
   try {
     const saved=JSON.parse(fs.readFileSync(settingsFile,'utf8'));
     if(typeof saved.enabled==='boolean')enabled=saved.enabled;
   } catch {} // 首次使用或配置损坏时默认开启，不覆盖原文件。
-  const approvals=new Map(),largeDetails=new Map();let contentRevision=0;
+  const approvals=new Map(),largeDetails=new Map(),operations=new Map(),reading=new Map(),requests=new Set(),notices=new Map();let contentRevision=0;
   const accountKey=()=>config?.accountKey||config?.fingerprint;
   // 通过与拒绝共用审核防重，不能在结果未知时改点相反动作绕过核实；执行仍单独确认。
   const approvalKey=(id,operation='approve')=>`${accountKey()}:${id}:${operation==='reject'?'approve':operation}`;
-  const eligible=(operation='approve')=>Boolean(moduleEnabled&&(operation==='execute'?config?.canExecute&&config?.canList:operation==='reject'?config?.canReject:config?.canApprove)&&client&&state==='connected'&&lastChecked!==null&&clock.now()-lastChecked<5*60*1000);
-  function snapshot(){return {state,error,notice,enabled,canListExecute:Boolean(config?.canList),contentRevision,canDetail:Boolean(config?.canDetail&&(client&&state==='connected'||items.some(item=>cache.has(accountKey(),item.id)))),canApprove:eligible(),canReject:eligible('reject'),canExecute:eligible('execute'),busy:Boolean(flight),page,
-    items:items.map(item=>({...item,approvalStatus:approvals.get(approvalKey(item.id))||'',executionStatus:approvals.get(approvalKey(item.id,'execute'))||''})),hasMore,sourceTotal,lastChecked,intervalMs};}
+  const eligible=(operation='approve')=>Boolean(moduleEnabled&&(operation==='execute'?config?.canExecute&&config?.canList:operation==='reject'?config?.canReject:config?.canApprove)&&client&&live&&lastChecked!==null&&clock.now()-lastChecked<5*60*1000);
+  // busy 表示仍有任意在途请求（用于关闭和切换配置）；refreshing 只表示列表刷新，界面据此锁定刷新与翻页。
+  function snapshot(){return {state,error,notice:[...notices.values()].join(' '),enabled,canListExecute:Boolean(config?.canList),contentRevision,canDetail:Boolean(config?.canDetail&&(client&&live||items.some(item=>cache.has(accountKey(),item.id)))),canApprove:eligible(),canReject:eligible('reject'),canExecute:eligible('execute'),
+    busy:Boolean(flight||operations.size||reading.size),refreshing:Boolean(flight),confirming:confirmingId!==null,page,
+    items:items.map(item=>({...item,approvalStatus:approvals.get(approvalKey(item.id))||'',executionStatus:approvals.get(approvalKey(item.id,'execute'))||'',
+      operating:operations.get(item.id)?.operation||'',reading:reading.has(item.id)})),hasMore,sourceTotal,lastChecked,intervalMs};}
+  // 并行处理时每笔工单保留自己的提示，最多展示最近三条，避免后一笔的“已取消”覆盖前一笔的“结果未知”。
+  function note(id,text){notices.delete(id);if(!text)return;notices.set(id,text);while(notices.size>3)notices.delete(notices.keys().next().value);}
+  function track(promise){requests.add(promise);const done=()=>requests.delete(promise);promise.then(done,done);return promise;}
   function clearTimer(){clock.clearTimeout(timer);timer=null;}
-  function dropClient(){const old=client;client=null;if(old)void Promise.resolve().then(()=>old.close()).catch(()=>{});}
+  // 其他工单可能仍在旧会话上等待结果，等这些请求结束后再关闭，避免一笔失败打断其他工单。
+  function dropClient(){live=false;const old=client;client=null;if(old)void Promise.allSettled([...requests]).then(()=>old.close()).catch(()=>{});}
+  function abortReads(){controller?.abort();for(const read of reading.values())read.abort();}
   // 防重记录按服务器与账号隔离，切换密码/工具配置不解除该账号的未知结果限制。
-  function clearItems(){items=[];hasMore=false;sourceTotal=null;lastChecked=null;notice='';largeDetails.clear();contentRevision++;}
+  function clearItems(){items=[];hasMore=false;sourceTotal=null;lastChecked=null;notices.clear();largeDetails.clear();contentRevision++;}
   function currentConfig() {
     let current;
     try {current=readConfig();}
     catch(cause) {
-      controller?.abort();dropClient();clearItems();config=null;page=1;state='error';
+      abortReads();dropClient();clearItems();config=null;page=1;state='error';
       error=cause.archeryConfig?cause.message:'无法读取全局 Archery 配置，请检查后刷新。';throw new Error(error);
     }
     if(current.fingerprint!==config?.fingerprint) {
-      controller?.abort();dropClient();clearItems();config=null;page=1;state='error';
+      abortReads();dropClient();clearItems();config=null;page=1;state='error';
       error='全局 Archery 配置已变化，请先刷新列表。';throw new Error(error);
     }
     return current;
@@ -64,16 +73,19 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
     flight=Promise.resolve().then(async()=>{
       // 启动后立即退出时，尚未运行的微任务也不能再创建后台子进程。
       if(closed||signal.aborted)return;
+      let mcp=null;
       try {
         const next=readConfig();
         if(config?.fingerprint!==next.fingerprint) {
           dropClient();clearItems();page=1;target=1;config=next;
         }
         if(!client)client=createClient(config);
+        // 读取期间其他工单失败可能替换会话，本次刷新固定使用开始时的会话。
+        mcp=client;
         // 两个来源读取同一页后一次性发布，不能把任一来源失败当成“没有待处理”。
-        const review=pendingPage(await client.pending(target,{signal,mode:'approve'}),target);
+        const review=pendingPage(await track(mcp.pending(target,{signal,mode:'approve'})),target);
         if(closed||signal.aborted)return;
-        const execution=config.canList?pendingPage(await client.pending(target,{signal,mode:'execute'}),target,'execute'):null;
+        const execution=config.canList?pendingPage(await track(mcp.pending(target,{signal,mode:'execute'})),target,'execute'):null;
         // 同一工单可能恰好在读取期间完成审核，以后读取到的待执行状态优先，避免重复行。
         const merged=new Map(review.items.map(item=>[item.id,item]));
         for(const item of execution?.items||[])merged.set(item.id,item);
@@ -89,10 +101,10 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
         items=result.items;hasMore=result.hasMore;sourceTotal=result.sourceTotal;page=target;
         // 明确失败的审批可在重新读取后再次由用户确认；未知结果不能靠刷新解除防重。
         for(const [id,status] of approvals)if(status==='failed')approvals.delete(id);
-        lastChecked=clock.now();state='connected';
+        lastChecked=clock.now();state='connected';live=client===mcp;
       }catch(cause) {
         if(closed||signal.aborted)return;
-        dropClient();
+        if(client===mcp||!mcp)dropClient();
         if(cause.archeryConfig){clearItems();config=null;page=1;}
         state='error';error=cause.archeryConfig?cause.message:'读取待处理工单失败，请检查网络、Archery 账号及 MCP 服务；稍后会自动重试。';
       }
@@ -101,7 +113,9 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
   }
   function perform(operation,id,confirm=operation==='execute'?confirmExecution:operation==='reject'?confirmRejection:confirmApproval) {
     const executing=operation==='execute',rejecting=operation==='reject',label=executing?'执行':rejecting?'审核拒绝':'审核';
-    if(flight)throw new Error('正在处理 Archery 请求，请稍后操作。');
+    // 确认弹窗一次只处理一笔；确认后的请求按工单并行，同一工单在结果返回前不能再次操作。
+    if(confirmingId!==null)throw new Error('请先完成当前工单的确认。');
+    if(operations.has(id))throw new Error('此工单正在处理，请等待结果。');
     currentConfig();
     const item=items.find(item=>item.id===id);
     if(!Number.isSafeInteger(id)||!item)throw new Error('请从当前待处理列表选择工单。');
@@ -110,14 +124,14 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
     if(approvals.has(key)||approvals.get(approvalKey(id))==='unknown')throw new Error('此工单已处理或结果待核实，请打开工单查看。');
     if(item.status!==(executing?'workflow_review_pass':'workflow_manreviewing'))throw Error('工单状态不支持此操作，请刷新列表。');
     if(!eligible(operation))throw new Error(`${label}不可用，请先刷新列表，并确认全局配置开放对应工具。`);
-    clearTimer();controller=new AbortController();notice='';approving=true;
+    const own=new AbortController();operations.set(id,{operation,controller:own});confirmingId=id;note(id,'');
     // 即使关闭后立即重开，也不能沿用关闭前尚未提交的审核或执行确认。
     const generation=moduleGeneration;let refreshAfterApproval=false;
-    flight=Promise.resolve().then(async()=>{
-      let sent=false;
+    return Promise.resolve().then(async()=>{
+      let sent=false,mcp=null;
       try {
         if(closed||!moduleEnabled||generation!==moduleGeneration)return;
-        // 主进程在锁内发起逐笔确认，界面回复后仍须重新校验账号、权限和列表时效。
+        // 主进程发起逐笔确认，界面回复后仍须重新校验账号、权限和列表时效。
         let previewFlight=null,previewController=null,confirming=true,confirmed;
         const cached=config.canDetail?cache.get(accountKey(),id):null;
         try{
@@ -126,23 +140,26 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
               if(!confirming||previewFlight)throw Error('审核确认已结束或正在读取详情。');
               previewController=new AbortController();
               const signal=previewController.signal;
-              // 复用详情校验与缓存，只为当前确认工单开放读取，审批锁始终保留。
+              // 复用详情校验与缓存，只为当前确认工单开放读取。
               previewFlight=Promise.resolve().then(()=>detail(id,allowLarge,false,{generation,signal,active:()=>confirming,confirmLarge}));
               try{return await previewFlight;}finally{previewFlight=null;previewController=null;}
             }});
         }finally{
           confirming=false;previewController?.abort();
-          // 取消后等只读请求结束再释放锁，避免旧详情与下一笔审核交错。
+          // 取消后等只读请求结束再放开下一笔确认，避免旧详情写进新的确认框。
           if(previewFlight)await previewFlight.catch(()=>{});
+          if(confirmingId===id)confirmingId=null;
         }
         if(closed)return;
-        if(!moduleEnabled||generation!==moduleGeneration){notice=`模块已关闭，本次${label}已取消。`;return;}
+        if(!moduleEnabled||generation!==moduleGeneration){note(id,`模块已关闭，本次${label}已取消。`);return;}
         const remark=rejecting&&typeof confirmed?.remark==='string'?confirmed.remark.trim():'';
-        if(rejecting?confirmed?.confirmed!==true||!remark||remark.length>1000:confirmed!==true){notice=`已取消${label}工单 #${id}。`;return;}
+        if(rejecting?confirmed?.confirmed!==true||!remark||remark.length>1000:confirmed!==true){note(id,`已取消${label}工单 #${id}。`);return;}
         currentConfig();
+        // 确认期间列表可能已在后台刷新；工单已被处理或状态变化时不再发送。
+        if(items.find(entry=>entry.id===id)?.status!==item.status){note(id,`工单 #${id} 状态已变化，未${label}，请刷新后核实。`);return;}
         if(!eligible(operation))throw new Error('列表已过期，请刷新后重新确认操作。');
-        sent=true;
-        const result=approvalResult(await client[operation](id,{signal:controller.signal,...(rejecting?{remark}:{})}),id);
+        mcp=client;sent=true;
+        const result=approvalResult(await track(mcp[operation](id,{signal:own.signal,...(rejecting?{remark}:{})})),id);
         if(closed)return;
         currentConfig();
         approvals.set(key,result);
@@ -150,28 +167,29 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
           if(executing||rejecting)items=items.filter(item=>item.id!==id);
           // 审核受理不代表所有审批节点结束，自动只读核对真实状态后再显示执行按钮。
           else refreshAfterApproval=true;
-          notice=executing?`工单 #${id} 执行请求已受理，最终结果以工单详情为准。`:rejecting?`工单 #${id} 已审核拒绝。`:`工单 #${id} 已审核通过，未请求执行 SQL。`;
+          note(id,executing?`工单 #${id} 执行请求已受理，最终结果以工单详情为准。`:rejecting?`工单 #${id} 已审核拒绝。`:`工单 #${id} 已审核通过，未请求执行 SQL。`);
         }else {
-          dropClient();
-          notice=result==='failed'?`工单 #${id} ${label}未完成，未自动重试，请刷新后核实。`:
-            `工单 #${id} ${label}结果未知，未自动重试，请打开工单核实；本次运行不再重复${label}此编号。`;
+          if(client===mcp)dropClient();
+          note(id,result==='failed'?`工单 #${id} ${label}未完成，未自动重试，请刷新后核实。`:
+            `工单 #${id} ${label}结果未知，未自动重试，请打开工单核实；本次运行不再重复${label}此编号。`);
         }
       }catch {
         if(closed)return;
         if(sent) {
           // 请求发出后的异常可能已在服务器生效，绝不能自动重发。
           approvals.set(key,'unknown');
-          dropClient();notice=`工单 #${id} ${label}结果未知，未自动重试，请打开工单核实；本次运行不再重复${label}此编号。`;
-        }else notice=error||`无法确认${label}，请刷新列表后重试。`;
+          if(client===mcp)dropClient();note(id,`工单 #${id} ${label}结果未知，未自动重试，请打开工单核实；本次运行不再重复${label}此编号。`);
+        }else note(id,error||`无法确认${label}，请刷新列表后重试。`);
       }
-    }).finally(()=>{approving=false;flight=null;controller=null;schedule();}).then(()=>{
-      // 写入锁释放后才核对状态，避免刷新等待自身；读取失败也不会重发已成功的审核请求。
-      return refreshAfterApproval&&!closed&&moduleEnabled&&generation===moduleGeneration?refresh():snapshot();
+    }).finally(()=>{operations.delete(id);if(confirmingId===id)confirmingId=null;}).then(()=>{
+      if(!refreshAfterApproval||closed||!moduleEnabled||generation!==moduleGeneration)return snapshot();
+      // 正在进行的刷新可能早于本次审核读取，等它结束后再读一次真实状态；读取失败也不会重发审核。
+      const reload=()=>closed||!moduleEnabled||generation!==moduleGeneration?snapshot():refresh();
+      return flight?flight.then(reload,reload):refresh();
     });
-    return flight;
   }
   function detail(id,allowLarge=false,force=false,confirmation=null,confirmLarge=confirmation?.confirmLarge||confirmLargeDetail){
-    if(flight&&!confirmation)throw Error('正在处理 Archery 请求，请稍后查看详情。');
+    if(!confirmation&&reading.has(id))throw Error('正在读取此工单详情，请稍候。');
     if(confirmation&&(!confirmation.active()||confirmation.signal.aborted||closed||!moduleEnabled||confirmation.generation!==moduleGeneration))throw Error('审核确认已取消。');
     // 命中本地缓存也必须先校验当前配置、列表编号及详情权限，不能沿用旧账号的访问资格。
     currentConfig();
@@ -181,13 +199,15 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
     // 缓存命中只合并当前摘要状态，翻页、刷新或重启不再重复读取完整 SQL。
     const saved=!force&&!allowLarge&&cache.get(accountKey(),id);
     if(saved)return {...saved,status:item.status||saved.status};
-    if(!client||state!=='connected')throw Error('详情不可用，请刷新列表并确认已开放详情工具。');
-    const key=`${config.fingerprint}:${id}`,large=largeDetails.get(key),generation=confirmation?.generation??moduleGeneration;
+    if(!client||!live)throw Error('详情不可用，请刷新列表并确认已开放详情工具。');
+    const key=`${config.fingerprint}:${id}`,large=largeDetails.get(key),generation=confirmation?.generation??moduleGeneration,mcp=client;
     if(allowLarge&&!large)throw Error('请先读取工单详情，再确认是否完整展开。');
-    if(!confirmation){clearTimer();controller=new AbortController();}
-    const signal=confirmation?.signal||controller.signal;
+    // 列表中的详情按工单单独读取，可与刷新、其他工单的审核或执行同时进行。
+    const own=confirmation?null:new AbortController();
+    if(own)reading.set(id,own);
+    const signal=confirmation?.signal||own.signal;
     const cancelled=()=>closed||signal.aborted||!moduleEnabled||generation!==moduleGeneration||Boolean(confirmation&&!confirmation.active());
-    const reading=Promise.resolve().then(async()=>{
+    const work=Promise.resolve().then(async()=>{
       try{
         if(cancelled())throw Error();
         // 大结果由主进程逐次确认，页面不能直接传 allow_large 绕过 MCP 的询问。
@@ -197,7 +217,7 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
           currentConfig();
           if(confirmed!==true)return {id,cancelled:true};
         }
-        const response=await client.detail(id,{signal,allowLarge});
+        const response=await track(mcp.detail(id,{signal,allowLarge}));
         if(cancelled())throw Error();
         currentConfig();
         const result=orderDetail(response,id);
@@ -211,9 +231,8 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
         throw Error(cancelled()?'详情读取已取消。':'读取工单详情失败，请稍后重试或刷新列表。');
       }
     });
-    if(confirmation)return reading;
-    flight=reading.finally(()=>{flight=null;controller=null;schedule();});
-    return flight;
+    if(confirmation)return work;
+    return work.finally(()=>{if(reading.get(id)===own)reading.delete(id);});
   }
   async function action(name,value,confirm) {
     if(closed)throw new Error('Archery 接入已关闭。');
@@ -234,9 +253,13 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
     if(moduleEnabled===value)return;moduleEnabled=value;moduleGeneration++;
     if(!value){
       clearTimer();
-      // 已发出的审核或执行必须接收结果并保留防重记录，不能靠切换模块解除未知结果限制。
-      if(!approving){controller?.abort();if(state==='checking')state=lastChecked===null?'idle':'connected';}
+      // 已发出的审核或执行必须接收结果并保留防重记录，不能靠切换模块解除未知结果限制；只中止只读请求。
+      abortReads();if(state==='checking')state=lastChecked===null?'idle':'connected';
     }else if(enabled&&!flight)void refresh();
-  },start(){if(!closed&&moduleEnabled&&!flight&&enabled)void refresh();},close(){closed=true;clearTimer();controller?.abort();dropClient();clearItems();approvals.clear();config=null;}};
+  },start(){if(!closed&&moduleEnabled&&!flight&&enabled)void refresh();},close(){
+    closed=true;clearTimer();abortReads();for(const {controller:own} of operations.values())own.abort();
+    const old=client;client=null;live=false;if(old)void Promise.resolve().then(()=>old.close()).catch(()=>{});
+    clearItems();approvals.clear();config=null;
+  }};
 }
 module.exports={createArcheryPending,INTERVAL_MS};

@@ -16,9 +16,9 @@ function fixture() {
   let data={state:'connected',busy:false,canApprove:true,canReject:true,canDetail:true,canListExecute:true,canExecute:true,mode:'approve',page:1,items:[],hasMore:true,sourceTotal:50,lastChecked:1000},fail=false;
   let detail=async id=>({id,sql:'SELECT 1; <img src=x onerror=bad()>',review:'审核结果',execution:'尚未执行'});
   let connection={valid:true,configFile:'/fixture/config.toml',defaultFile:'/default/config.toml',permissions:{detail:true,approve:true,execute:false}};
-  const calls=[],timers=[],confirmations=[];let onConfirmation,confirmed=false,confirmImpl=async()=>confirmed;
+  const calls=[],timers=[],confirmations=[];let onConfirmation,confirmed=false,confirmImpl=async()=>confirmed,hold=()=>null;
   let onLarge;const window={whale:{onArcheryLargeConfirmation:callback=>onLarge=callback,onArcheryConfirmation:callback=>onConfirmation=callback,archery:async(name,value)=>{
-    calls.push({name,value});if(fail)throw new Error('raw transport failure');
+    calls.push({name,value});if(fail)throw new Error('raw transport failure');await hold(name,value);
     if(name==='connection')return {value:connection};
     if(name==='choose-config')return {value:'/chosen/config.toml'};
     if(name==='save-config'){connection={...connection,valid:true,configFile:value};return {value:connection};}
@@ -30,7 +30,7 @@ function fixture() {
   const source=fs.readFileSync(path.join(__dirname,'../src/ui/archery-view.mjs'),'utf8').replace(/^import .*;\n/gm,'').replace('export function','function');
   vm.runInNewContext(source+'\ncreateArcheryView();',{window,document:{getElementById:id=>elements.get(id),createElement:tag=>Object.assign(new Element(),{tagName:tag})},Date,updateSidebarStatus:()=>{},confirmAction:async options=>{confirmations.push(options);return confirmImpl(options);},setInterval:fn=>timers.push(fn)});
   const get=id=>elements.get('archery-'+id);
-  return {get,calls,timers,confirmations,confirmation:request=>onConfirmation(request),large:request=>onLarge(request),setConfirmed:value=>confirmed=value,setConfirm:fn=>confirmImpl=fn,set:value=>data={...data,...value,...(value.items?{items:value.items.map(item=>({status:'workflow_manreviewing',...item}))}:{})},setConnection:value=>connection={...connection,...value},setDetail:fn=>detail=fn,fail:()=>fail=true,async sync(){elements.get('nav-archery').click();await tick();}};
+  return {get,calls,timers,confirmations,confirmation:request=>onConfirmation(request),large:request=>onLarge(request),setConfirmed:value=>confirmed=value,setConfirm:fn=>confirmImpl=fn,set:value=>data={...data,...value,...(value.items?{items:value.items.map(item=>({status:'workflow_manreviewing',...item}))}:{})},setConnection:value=>connection={...connection,...value},setDetail:fn=>detail=fn,setHold:fn=>hold=fn,fail:()=>fail=true,async sync(){elements.get('nav-archery').click();await tick();}};
 }
 test('review actions expose rejection only while reviewing and respect its separate permission and shared guard',async()=>{
   const f=fixture();f.set({items:[{id:566,title:'待审核'},{id:567,title:'已审核',status:'workflow_review_pass'}]});await f.sync();
@@ -254,6 +254,24 @@ test('execution has a distinct confirmation and reuses the same cached SQL witho
   assert.equal(f.confirmations[0].title,'执行工单 #566？');assert.equal(f.confirmations[0].confirmLabel,'执行');assert.match(f.confirmations[0].message,/请求执行这一笔工单的 SQL/);
   assert.equal(f.calls.filter(c=>c.name==='approval-detail').length,0);
   assert.equal(f.calls.length,1);assert.equal(f.calls[0].name,'confirm-approval');assert.equal(f.calls[0].value.token,'execute-one');assert.equal(f.calls[0].value.confirmed,true);
+});
+test('a waiting order locks only its own row while other orders, details and refresh stay usable',async()=>{
+  const f=fixture();f.set({items:[{id:566,title:'第一条'},{id:567,title:'第二条'}]});await f.sync();
+  const releases=new Map();f.setHold((name,value)=>name==='approve'?new Promise(resolve=>releases.set(value,resolve)):null);
+  const [first,second]=f.get('list').children,[firstApprove,firstReject]=first.children[1].children,secondApprove=second.children[1].children[0];
+  firstApprove.click();await tick();
+  assert.equal(firstApprove.textContent,'处理中…');assert.equal(firstApprove.disabled,true);assert.equal(firstReject.disabled,true);
+  assert.equal(secondApprove.disabled,false);assert.ok(!f.get('refresh').disabled);
+  secondApprove.click();await tick();assert.equal(secondApprove.textContent,'处理中…');
+  assert.deepEqual(f.calls.filter(c=>c.name==='approve').map(c=>c.value),[566,567],'第二笔不等待第一笔结果');
+  second.children[0].click();await tick();assert.equal(second.children[2].hidden,false);assert.ok(f.calls.some(c=>c.name==='detail'&&c.value===567));
+  firstApprove.click();await tick();assert.equal(f.calls.filter(c=>c.name==='approve'&&c.value===566).length,1,'同一工单等待期间不能重复提交');
+  releases.get(566)();await tick();await tick();
+  assert.equal(firstApprove.textContent,'审核通过');assert.equal(firstApprove.disabled,false);assert.equal(secondApprove.textContent,'处理中…');
+  f.set({items:[{id:566,title:'第一条'},{id:567,title:'第二条',operating:'approve'}]});await f.sync();
+  releases.get(567)();await tick();await tick();assert.equal(secondApprove.disabled,true,'主进程仍在处理时保持锁定');
+  f.set({items:[{id:566,title:'第一条'},{id:567,title:'第二条'}],refreshing:true});await f.sync();
+  assert.equal(f.get('refresh').disabled,true);assert.equal(secondApprove.disabled,false);
 });
 
 test('large-detail questions from the main process use the in-app dialog stacked over an open review and answer with the token',async()=>{

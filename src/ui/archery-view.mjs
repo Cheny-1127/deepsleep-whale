@@ -4,7 +4,9 @@ const $=id=>document.getElementById('archery-'+id);
 
 export function createArcheryView() {
   if(!$('view'))return;
+  // busy 只锁刷新、翻页和连接设置；工单操作与详情按行锁定，处理一笔时其他工单仍可操作。
   let latest=null,busy=false,listKey='',sequence=0,approvalButtons=[],detailRows=new Map(),actionError='';
+  const pendingRows=new Map();
   let connection=null,connectionBusy=false,connectionDirty=false,connectionSeen=false;
   let confirmationToken=null;
   window.whale.onArcheryConfirmation(async request=>{
@@ -86,18 +88,19 @@ export function createArcheryView() {
     $('error').textContent=data.error||'';$('error').hidden=!data.error;
     $('feedback').textContent=actionError||data.notice||'';
     const when=data.lastChecked?`上次成功刷新：${new Date(data.lastChecked).toLocaleString('zh-CN')}`:'启动后自动读取待处理列表。';
-    $('checked').textContent=data.busy?`${when} · 正在刷新`:`${when} · ${on?'每 5 分钟自动刷新':'已暂停自动刷新'}`;
+    $('checked').textContent=data.refreshing?`${when} · 正在刷新`:`${when} · ${on?'每 5 分钟自动刷新':'已暂停自动刷新'}`;
     $('count').textContent=`本页 ${data.items.length} 条`;
     $('pagination').textContent=`来源第 ${data.page} 页 · ${data.hasMore?'还有下一页':'已到最后一页'}。${data.canListExecute?'待我审核与当前账号可见的待执行工单合并展示，匹配总数未知。':'待执行列表工具未开放，当前仅展示待审核工单，匹配总数未知。'}`;
     $('empty').hidden=Boolean(data.items.length);
-    $('empty').textContent=data.lastChecked?(data.hasMore?'本来源页没有待处理的数据工单，可以继续查看下一页。':'本页暂无待处理的数据工单。'):data.busy?'正在读取待处理列表…':'尚未取得待处理列表。';
-    $('refresh').disabled=busy||data.busy;
-    $('previous').disabled=busy||data.busy||data.page<=1;
-    $('next').disabled=busy||data.busy||!data.hasMore;
-    $('status').disabled=busy||data.busy;
+    $('empty').textContent=data.lastChecked?(data.hasMore?'本来源页没有待处理的数据工单，可以继续查看下一页。':'本页暂无待处理的数据工单。'):data.refreshing?'正在读取待处理列表…':'尚未取得待处理列表。';
+    $('refresh').disabled=busy||data.refreshing;
+    $('previous').disabled=busy||data.refreshing||data.page<=1;
+    $('next').disabled=busy||data.refreshing||!data.hasMore;
+    $('status').disabled=busy||data.refreshing;
     for(const {button,id,operation} of approvalButtons)updateAction(button,data.items.find(item=>item.id===id),data,operation);
     for(const entry of detailRows.values()){
-      for(const button of [entry.trigger,entry.more,entry.retry,entry.reload].filter(Boolean))button.disabled=busy||data.busy||data.canDetail===false;
+      entry.trigger.disabled=data.canDetail===false;
+      for(const button of [entry.more,entry.retry,entry.reload].filter(Boolean))button.disabled=entry.loading||data.canDetail===false;
     }
     updateConnectionControl();
     // 不变的列表保留原节点，后台状态查询不会打断按钮点击。
@@ -129,19 +132,19 @@ export function createArcheryView() {
       meta.textContent=[item.submitter&&`提交人：${item.submitter}`,item.instance&&`实例：${item.instance}`,item.database&&`数据库：${item.database}`].filter(Boolean).join(' · ');
       date.textContent=item.createdAt?`提交时间：${item.createdAt}`:'';
       copy.append(title,meta,date);
-      copy.disabled=busy||data.busy||data.canDetail===false;
+      copy.disabled=data.canDetail===false;
       const box=document.createElement('section');box.className='archery-detail';box.id=`archery-detail-${item.id}`;box.hidden=true;
       box.setAttribute('aria-labelledby',title.id);
-      const entry={item,title,meta,date,trigger:copy,box,expanded:false,loaded:false,value:null};detailRows.set(item.id,entry);
+      const entry={item,title,meta,date,trigger:copy,box,expanded:false,loaded:false,loading:false,value:null};detailRows.set(item.id,entry);
       copy.setAttribute('aria-expanded','false');copy.setAttribute('aria-pressed','false');copy.setAttribute('aria-controls',box.id);
       copy.addEventListener('click',()=>void toggleDetail(entry));
       const controls=document.createElement('div');controls.className='archery-actions';
       const approve=document.createElement('button');approve.type='button';approve.className='primary';
       updateAction(approve,item,data);
       // 每次点击读取当前行状态，避免轮询只更新文案却仍触发旧动作。
-      approve.addEventListener('click',()=>{if(!approve.disabled&&!approve.hidden)void act(entry.item.status==='workflow_review_pass'?'execute':'approve',entry.item.id);});
+      approve.addEventListener('click',()=>{if(!approve.disabled&&!approve.hidden)void actRow(entry.item.status==='workflow_review_pass'?'execute':'approve',entry.item.id);});
       const reject=document.createElement('button');reject.type='button';updateAction(reject,item,data,'reject');
-      reject.addEventListener('click',()=>{if(!reject.disabled&&!reject.hidden)void act('reject',entry.item.id);});
+      reject.addEventListener('click',()=>{if(!reject.disabled&&!reject.hidden)void actRow('reject',entry.item.id);});
       approvalButtons.push({button:approve,id:item.id},{button:reject,id:item.id,operation:'reject'});controls.append(approve,reject);
       row.append(copy,controls,box);return row;
     });
@@ -152,11 +155,13 @@ export function createArcheryView() {
     const rejecting=operation==='reject',executing=!rejecting&&item?.status==='workflow_review_pass',valid=executing||item?.status==='workflow_manreviewing';
     const status=executing?(item?.executionStatus|| (item?.approvalStatus==='unknown'?'unknown':'')):item?.approvalStatus;
     const allowed=executing?data.canExecute:rejecting?data.canReject:data.canApprove;
+    // 本行正在确认或等待结果时只锁本行，按钮显示处理中，其他工单不受影响。
+    const working=item?pendingRows.get(item.id)||item.operating||'':'',mine=Boolean(working)&&(working==='reject')===rejecting;
     button.className=rejecting?'outline archery-reject':executing?'primary':'soft';
     button.hidden=!valid;
-    button.disabled=busy||data.busy||!allowed||Boolean(status)||!valid;
-    button.textContent=rejecting?'审核拒绝':({unknown:'结果待核实',failed:'请刷新后核实',success:executing?'已请求执行':'已审核通过'})[status]||(executing?'执行':'审核通过');
-    button.title=status==='unknown'?'请核实此工单的处理结果':allowed?'每笔操作前需要单独确认':'请刷新列表，并确认全局配置开放对应工具';
+    button.disabled=Boolean(working)||!allowed||Boolean(status)||!valid;
+    button.textContent=mine?'处理中…':rejecting?'审核拒绝':({unknown:'结果待核实',failed:'请刷新后核实',success:executing?'已请求执行':'已审核通过'})[status]||(executing?'执行':'审核通过');
+    button.title=working?'等待本工单结果，其他工单可继续处理':status==='unknown'?'请核实此工单的处理结果':allowed?'每笔操作前需要单独确认':'请刷新列表，并确认全局配置开放对应工具';
   }
   function renderConnection(data){
     if(!data)return;connection=data;
@@ -215,20 +220,21 @@ export function createArcheryView() {
     }
   }
   async function toggleDetail(entry){
-    if(busy||latest?.busy||latest?.canDetail===false)return;
+    if(latest?.canDetail===false)return;
     const expanded=!entry.expanded;
     // 与邮件一致，一次只展开选中的记录；切换时保留其他工单已读取的详情。
     if(expanded)for(const other of detailRows.values())if(other!==entry)expandDetail(other,false);
     expandDetail(entry,expanded);
-    if(entry.expanded&&!entry.loaded)await loadDetail(entry);
+    if(entry.expanded&&!entry.loaded&&!entry.loading)await loadDetail(entry);
   }
   async function loadDetail(entry,large=false,force=false){
-    if(busy||latest?.busy||latest?.canDetail===false)return;
-    sequence++;busy=true;expandDetail(entry,true);entry.box.textContent='正在读取工单详情…';render(latest);
+    // 详情按行读取，可同时展开其他工单或处理审核；同一行读取完成前不重复请求。
+    if(entry.loading||latest?.canDetail===false)return;
+    entry.loading=true;expandDetail(entry,true);entry.box.textContent='正在读取工单详情…';render(latest);
     let data,message='';
     try{data=await invoke(large?'detail-large':force?'detail-refresh':'detail',entry.item.id);}
     catch(error){message=error.message;}
-    finally{busy=false;render(latest);await sync();}
+    finally{entry.loading=false;render(latest);await sync();}
     // 请求期间换账号、翻页或关闭模块后，迟到结果不得写回新行。
     if(detailRows.get(entry.item.id)!==entry)return;
     if(data?.cancelled)data=entry.value;
@@ -244,11 +250,19 @@ export function createArcheryView() {
     catch {if(stamp===sequence){$('error').textContent='无法读取 Archery 状态，请稍后重试。';$('error').hidden=false;}}
   }
   async function act(name,value) {
-    if(busy||latest?.busy)return;
+    if(busy||latest?.refreshing)return;
     sequence++;busy=true;actionError='';render(latest);
     try {render(await invoke(name,value));}
     catch(error){actionError=error.message;}
     finally {busy=false;render(latest);await sync();}
+  }
+  // 审核、拒绝、执行只锁定当前工单；确认框仍逐笔弹出，确认后不必等结果即可处理下一笔。
+  async function actRow(name,id) {
+    if(pendingRows.has(id))return;
+    pendingRows.set(id,name);actionError='';render(latest);
+    try {const data=await invoke(name,id);sequence++;render(data);}
+    catch(error){actionError=error.message;}
+    finally {pendingRows.delete(id);render(latest);await sync();}
   }
   $('open-config').addEventListener('click',async()=>{
     try{await invoke('open-config');}catch(error){$('connection-feedback').textContent=error.message;}

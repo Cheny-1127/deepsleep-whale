@@ -91,10 +91,12 @@ test('cached details survive refresh and page changes; status updates do not rer
   assert.equal((await f.receiver.action('detail-refresh',566)).sql,'SELECT 2;');assert.equal(f.detailCalls.length,2);
 });
 
-test('detail is serialized with approvals and discards late responses after account changes or module pause',async t=>{
-  const f=fixture(t);await f.receiver.action('refresh');let release;
+test('list details read per order alongside other approvals and discard late responses after account changes or module pause',async t=>{
+  const f=fixture(t);f.setRequest(async page=>response(page,{items:[{order_id:566,order_type:'work_order'},{order_id:567,order_type:'work_order'}],more:page===1}));await f.receiver.action('refresh');let release;
   f.setDetail(()=>new Promise(resolve=>release=resolve));const pending=f.receiver.action('detail',566);await tick();
-  await assert.rejects(f.receiver.action('approve',566),/正在处理/);
+  await assert.rejects(f.receiver.action('detail',566),/正在读取/);
+  assert.equal(f.receiver.snapshot().refreshing,false);assert.equal(f.receiver.snapshot().items.find(item=>item.id===566).reading,true);
+  f.setConfirm(async()=>true);await f.receiver.action('approve',567);assert.deepEqual(f.approvalCalls.map(call=>call.id),[567],'详情读取不阻塞其他工单审核');
   f.setConfig({fingerprint:'other',canDetail:true});release(detailResponse());await assert.rejects(pending,/配置已变化/);
   assert.equal(f.receiver.snapshot().items.length,0);
   await f.receiver.action('refresh');const paused=f.receiver.action('detail',566);await tick();
@@ -281,18 +283,19 @@ function approved(id,status='success') {
     results:status==='success'?[{order_id:id,status:'success',message:'passed'}]:[]}}};
 }
 
-test('the requesting panel confirmation runs under the approval lock and cannot use another default confirmation',async t=>{
-  const f=fixture(t);await f.receiver.action('refresh');let release,shown;
+test('the requesting panel confirmation is the only one open and cannot use another default confirmation',async t=>{
+  const f=fixture(t);f.setRequest(async page=>response(page,{items:[{order_id:566,order_type:'work_order'},{order_id:567,order_type:'work_order'}],more:page===1}));await f.receiver.action('refresh');let release,shown;
   const waiting=f.receiver.action('approve',566,item=>{shown=item;return new Promise(resolve=>release=resolve);});await tick();
   assert.equal(shown.id,566);assert.equal(f.confirmations.length,0);assert.equal(f.approvalCalls.length,0);
-  assert.equal(f.receiver.snapshot().busy,true);await assert.rejects(f.receiver.action('approve',566),/正在处理/);
+  const current=f.receiver.snapshot();assert.equal(current.busy,true);assert.equal(current.confirming,true);assert.equal(current.refreshing,false);
+  assert.equal(current.items.find(item=>item.id===566).operating,'approve');
+  for(const id of [566,567])await assert.rejects(f.receiver.action('approve',id,async()=>assert.fail('不能同时打开第二个确认')),/当前工单的确认/);
   release(true);await waiting;assert.deepEqual(f.approvalCalls.map(call=>call.id),[566]);assert.equal(f.receiver.snapshot().busy,false);
 });
-test('approval preview uses existing cached details and only reads uncached details on request under the same lock',async t=>{
+test('approval preview uses existing cached details and only reads uncached details on request for the confirming order',async t=>{
   const f=fixture(t);await f.receiver.action('refresh');let preview;
   await f.receiver.action('approve',566,async(item,context)=>{
     preview=context;assert.equal(context.cachedDetail,null);assert.equal(f.detailCalls.length,0);
-    await assert.rejects(f.receiver.action('detail',566),/正在处理/);
     const value=await context.loadDetail(false);assert.equal(value.sql,'SELECT 1;');assert.equal(f.receiver.snapshot().busy,true);
     assert.equal(f.approvalCalls.length,0);return false;
   });
@@ -343,14 +346,37 @@ test('approval cancellation never calls MCP and each successful approval confirm
   assert.equal(f.approvalCalls.length,1,'stale upstream rows cannot repeat a successful approval');
 });
 
-test('confirmation holds the request lock and cancellation releases it without refresh or approval overlap',async t=>{
+test('confirmed orders are sent in parallel while refresh and paging stay available',async t=>{
+  const f=fixture(t);f.setRequest(async page=>response(page,{items:[{order_id:566,order_type:'work_order'},{order_id:567,order_type:'work_order'}],more:page===1}));await f.receiver.action('refresh');
+  const results=new Map();f.setConfirm(async()=>true);f.setApproval(id=>new Promise(resolve=>results.set(id,resolve)));
+  const first=f.receiver.action('approve',566);await tick();
+  assert.equal(f.receiver.snapshot().confirming,false);assert.equal(f.receiver.snapshot().busy,true);
+  await assert.rejects(f.receiver.action('approve',566),/正在处理/);
+  const second=f.receiver.action('approve',567);await tick();
+  assert.deepEqual(f.approvalCalls.map(call=>call.id),[566,567],'第二笔无需等待第一笔结果');
+  const reads=f.calls.length;await f.receiver.action('refresh');assert.equal(f.calls.length,reads+1);
+  await f.receiver.action('page',2);assert.equal(f.receiver.snapshot().page,2);
+  results.get(567)(approved(567));results.get(566)(approved(566));await Promise.all([first,second]);
+  assert.deepEqual(f.receiver.snapshot().items.map(item=>item.approvalStatus),['success','success']);
+  assert.match(f.receiver.snapshot().notice,/#567 已审核通过/);assert.match(f.receiver.snapshot().notice,/#566 已审核通过/);
+  assert.equal(f.approvalCalls.length,2);assert.equal(f.jobs.size,1);
+});
+test('a background refresh that changes the order during confirmation prevents sending',async t=>{
   const f=fixture(t);await f.receiver.action('refresh');let confirm;
   f.setConfirm(()=>new Promise(resolve=>confirm=resolve));const task=f.receiver.action('approve',566);await tick();
-  assert.equal(f.jobs.size,0);assert.equal(f.receiver.snapshot().busy,true);
-  await assert.rejects(f.receiver.action('approve',566),/正在处理/);
-  await assert.rejects(f.receiver.action('page',2),/正在刷新/);
-  const refreshed=f.receiver.action('refresh');assert.equal(f.calls.length,1);
-  confirm(false);await Promise.all([task,refreshed]);assert.equal(f.approvalCalls.length,0);assert.equal(f.jobs.size,1);
+  f.setRequest(async page=>response(page,{items:[]}));await f.receiver.action('refresh');
+  confirm(true);await task;assert.equal(f.approvalCalls.length,0);assert.match(f.receiver.snapshot().notice,/#566 状态已变化/);
+});
+test('an unknown result on one order neither aborts nor closes the session another order is still using',async t=>{
+  const f=fixture(t);f.setRequest(async page=>response(page,{items:[{order_id:566,order_type:'work_order'},{order_id:567,order_type:'work_order'}],more:page===1}));await f.receiver.action('refresh');
+  const results=new Map();f.setConfirm(async()=>true);f.setApproval(id=>new Promise((resolve,reject)=>results.set(id,{resolve,reject})));
+  const first=f.receiver.action('approve',566);await tick();const second=f.receiver.action('approve',567);await tick();
+  results.get(566).reject(Error('timeout'));await first;
+  assert.equal(f.approvalCalls[1].signal.aborted,false);await tick();assert.equal(f.clients[0].closed,0);
+  results.get(567).resolve(approved(567));await second;await tick();assert.equal(f.clients[0].closed,1);
+  const items=f.receiver.snapshot().items;
+  assert.equal(items.find(item=>item.id===566).approvalStatus,'unknown');assert.equal(items.find(item=>item.id===567).approvalStatus,'success');
+  assert.match(f.receiver.snapshot().notice,/#566 审核结果未知/);assert.equal(f.approvalCalls.length,2);
 });
 
 test('unlisted IDs, stale lists and disabled approval tools cannot show confirmation or issue approvals',async t=>{
@@ -559,12 +585,11 @@ test('unknown approval cannot be bypassed by a refreshed execution status',async
   await f.receiver.action('approve',566);f.enableExecution();f.setRequest(async(page,{mode})=>mode==='execute'?executionPage(page):response(page));await f.receiver.action('refresh');
   await assert.rejects(f.receiver.action('execute',566,async()=>true),/待核实/);assert.equal(f.executionCalls.length,0);
 });
-test('execution confirmation holds the global lock and cannot survive account changes or expiry',async t=>{
+test('execution confirmation blocks a second confirmation and cannot survive account changes or expiry',async t=>{
   for(const change of ['account','expiry','module']){
     const f=fixture(t);await readyExecution(f);let finish;
     const task=f.receiver.action('execute',566,()=>new Promise(resolve=>finish=resolve));await tick();
-    await assert.rejects(f.receiver.action('execute',566),/正在处理/);
-    await assert.rejects(f.receiver.action('page',2),/正在刷新/);
+    await assert.rejects(f.receiver.action('execute',566),/当前工单的确认/);
     if(change==='account')f.setConfig({fingerprint:'another',canExecute:true,canList:true});
     if(change==='expiry')f.setNow(301001);
     if(change==='module'){f.receiver.setModuleEnabled(false);f.receiver.setModuleEnabled(true);}
