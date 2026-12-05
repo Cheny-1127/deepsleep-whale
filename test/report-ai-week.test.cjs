@@ -191,3 +191,9 @@ test('history revision previews an AI rewrite by direction and replaces the AI d
   await assert.rejects(reports.action('replace-ai-week',{id,revision:next.revision}),/已变化/,'AI 稿在生成后被修改时不覆盖');
   assert.match((await reports.action('get-week',period)).aiDraft.content,/本人补充/);
 });
+
+test('suggestion items drop the repeated 建议稿 prefix because each section already carries one notice',()=>{
+  const {aiWeekContent}=require('../src/reports/ai-week.cjs'),template='# 周报\n\n## 本周工作思考\n\n## 下周工作计划\n';
+  const content=aiWeekContent('# 周报\n\n## 本周工作思考\n\n1. 建议稿，待确认：补充回归用例。\n\n## 下周工作计划\n\n1. 建议稿,待确认: 继续测试。\n',template);
+  assert.equal((content.match(/建议稿/g)||[]).length,2);assert.match(content,/1\. 补充回归用例。/);assert.match(content,/1\. 继续测试。/);
+});
