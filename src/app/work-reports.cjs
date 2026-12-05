@@ -277,13 +277,14 @@ function createWorkReports({dataDir,now=()=>Date.now(),getTasks=()=>[],readEnvir
     const key=match&&Object.hasOwn(state.weeks,match[1])?match[1]:null,base=key?state.weeks[key]:null;
     if(!base?.aiDraft?.content.trim())throw Error('只能重新生成应用保存的 AI 周报草稿，请刷新列表后重试');
     const direction=typeof value.direction==='string'?value.direction.trim():'';
-    if(!direction||direction.length>2000)throw Error('请填写 1–2000 字的改进方向');
+    // 改进方向选填：留空时按当前规则从基础周报重新生成，不参照旧稿。
+    if(direction.length>2000)throw Error('改进方向不能超过 2000 字');
     if(!base.content.trim())throw Error('这份 AI 周报缺少基础周报，无法重新生成');
     if(!ai?.snapshot().configured)throw Error('请先打开“AI 功能 → 配置”保存模型连接');
     if(aiController)throw Error('AI 正在整理周报，请等待当前请求完成');
     const range=reportRange(base),template=state.settings.aiWeeklyTemplate,baseHash=fingerprint(base.content),templateHash=aiWeekTemplateHash(template),previous=fingerprint(JSON.stringify(base.aiDraft)),epoch=generation;
     const days=[...new Set(state.entries.filter(e=>active(e)&&e.date>=range.start&&e.date<=range.end).map(e=>e.date))].sort();
-    const input=aiWeekRequest({...range,content:base.content,template,days,currentDraft:base.aiDraft.content,direction});
+    const input=aiWeekRequest({...range,content:base.content,template,days,...(direction?{currentDraft:base.aiDraft.content,direction}:{})});
     const requestController=new AbortController();aiController=requestController;
     try{
       const content=aiWeekContent(await ai.generate({...input,signal:requestController.signal}),JSON.parse(input.prompt).template);

@@ -175,7 +175,10 @@ test('history revision previews an AI rewrite by direction and replaces the AI d
   const f=fixture(t),reports=f.create();await base(reports);const original=await reports.action('generate-ai-week',period);
   const items=(await reports.action('list-weeks')).items,id=items.find(item=>item.variant==='ai').id,baseId=items.find(item=>item.source==='draft'&&!item.variant).id;
   const file=path.join(f.dir,'work-reports.json'),ledger=()=>fs.readFileSync(file,'utf8'),before=ledger();
-  await assert.rejects(reports.action('revise-ai-week',{id,direction:'  '}),/改进方向/);
+  // 改进方向留空：按当前规则从基础周报重新生成，不带旧稿和改进方向，同样只供查看。
+  const fresh=await reports.action('revise-ai-week',{id,direction:'  '}),freshInput=f.calls.at(-1),freshPrompt=JSON.parse(freshInput.prompt);
+  assert.ok(fresh.content);assert.equal(freshPrompt.revision,undefined);assert.equal(freshPrompt.currentDraft,undefined);assert.doesNotMatch(freshInput.system,/改进方向/);assert.equal(ledger(),before);
+  await assert.rejects(reports.action('revise-ai-week',{id,direction:'长'.repeat(2001)}),/2000/);
   await assert.rejects(reports.action('revise-ai-week',{id:baseId,direction:'更精简'}),/AI 周报草稿/);
   const revised=output().replace('- 完成支付校验，补齐超时处理。','- 完成支付校验，补齐超时与重试处理。');f.setGenerate(async()=>revised);
   const preview=await reports.action('revise-ai-week',{id,direction:'功能交付写得更具体'});

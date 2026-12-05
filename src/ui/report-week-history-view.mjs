@@ -13,7 +13,7 @@ export function createWeekHistoryView({container,request,onContinue,onRemove,onR
   // 重新生成单独成窗：先写改进方向，结果与当前稿对照查看，满意后才替换。
   const revise=document.createElement('dialog');revise.id='report-week-revise-dialog';revise.className='ui-dialog';revise.setAttribute('aria-labelledby','report-week-revise-heading');
   revise.innerHTML=`<h2 id="report-week-revise-heading">重新生成 AI 周报</h2><p id="report-week-revise-period" class="report-note"></p>
-    <label class="report-field">改进方向<textarea id="report-week-revise-direction" rows="3" maxlength="2000" placeholder="例如：功能交付更精简，同一业务合并为一条；下周计划写得更具体。"></textarea></label>
+    <label class="report-field">改进方向（选填）<textarea id="report-week-revise-direction" rows="3" maxlength="2000" placeholder="留空则按当前规则重新生成。例如：功能交付更精简，同一业务合并为一条；下周计划写得更具体。"></textarea></label>
     <p class="report-note">只按方向调整措辞、侧重和结构，不会添加工作记录中没有的事实。生成结果不会自动保存。</p><p id="report-week-revise-error" class="ui-alert" role="alert" hidden></p>
     <section id="report-week-revise-result" class="report-week-revise-result" aria-label="重新生成结果" hidden><div class="report-view-bar"><div class="ui-tabs" role="tablist" aria-label="对照查看"><button id="report-week-revise-next-tab" type="button" role="tab" aria-selected="true" aria-controls="report-week-revise-preview">新结果</button><button id="report-week-revise-current-tab" type="button" role="tab" aria-selected="false" aria-controls="report-week-revise-preview" tabindex="-1">当前稿</button></div>${viewToggleHtml('report-week-revise-view-toggle')}</div>
       <article id="report-week-revise-preview" class="report-markdown" tabindex="0"></article><div id="report-week-revise-source" hidden><textarea id="report-week-revise-markdown" class="report-preview" readonly aria-label="对照内容 Markdown 源码"></textarea></div></section>
@@ -43,7 +43,7 @@ export function createWeekHistoryView({container,request,onContinue,onRemove,onR
     r('period').textContent=`${current.start} ～ ${current.end} · 基于当前 AI 周报草稿`;r('result').hidden=true;reviseError();reviseState();revise.showModal();r('direction').focus();
   }
   async function generate(){
-    const direction=r('direction').value.trim();if(!direction){reviseError('请先填写改进方向');r('direction').focus();return;}
+    const direction=r('direction').value.trim();
     const ticket=++reviseTicket;generating=true;reviseError();reviseState();
     try{
       const value=await request('revise-ai-week',{id:revising.id,direction});if(ticket!==reviseTicket||!revise.open)return;
