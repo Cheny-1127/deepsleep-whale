@@ -42,6 +42,37 @@ function createGitlabClient({url,token,fetchImpl=fetch,signal}={}){
     async inMain(projectId,sha){positive(projectId,'项目');if(!/^[0-9a-f]{40,64}$/.test(sha))throw safe('无效的 GitLab 提交');const {data}=await request(`projects/${projectId}/repository/merge_base`,{'refs[]':[sha,'main']});return data?.id===sha;}
   };
 }
+// 按本人分支进入 main 的路径认定提交的 MR。最早创建的关联 MR 的源分支视为本人分支 Y（-test / -uat 测试分支归为同一分支）。
+// Y 自己已合入 main 时只认 Y 的 MR；Y 只合进了他人分支 X、没有单独合入 main 时，改认 X 的 MR（可多级）。
+// 是否发布只看代码是否进入 main：去掉的 MR 若合入了 main，返回其最早合并时间，作为代码进入 main 的时间保留。
+// 不在这条路径上的分支（如同事在提交进入 main 后拉出的分支）只是带上了这个提交，不计入本人工作。
+// main / test / uat 同步及 submit/main-* 整批合并沿用原有归属规则；缺少创建时间无法判断路径时保持原样。
+const branchFamily=branch=>branch.replace(/-(?:test|uat)$/i,'');
+const sharedBranch=branch=>/^(?:main|master|test|uat)$/.test(branch)||/^submit\/main-/.test(branch);
+function dropCarriedMrs(mrs,createdAt){
+  const list=[...mrs].map(([iid,{reference}])=>({iid,mr:reference,at:createdAt.get(iid)})).filter(value=>typeof value.mr?.sourceBranch==='string');
+  const ownCandidates=list.filter(value=>!sharedBranch(value.mr.sourceBranch));
+  if(!ownCandidates.length||ownCandidates.some(value=>!Number.isFinite(value.at)))return undefined;
+  const root=branchFamily(ownCandidates.sort((a,b)=>a.at-b.at)[0].mr.sourceBranch),path=new Set([root]),hops=new Set();
+  const fromPath=mr=>path.has(branchFamily(mr.sourceBranch));let mainAt;
+  if(!list.some(({mr})=>fromPath(mr)&&mr.targetBranch==='main'&&mr.state==='merged')){
+    for(let grew=true;grew;){
+      grew=false;
+      for(const {iid,mr} of list){
+        const target=mr.targetBranch;
+        if(mr.state!=='merged'||typeof target!=='string'||sharedBranch(target)||releaseMerge(mr)||!fromPath(mr))continue;
+        hops.add(iid);if(!path.has(branchFamily(target))){path.add(branchFamily(target));grew=true;}
+      }
+    }
+  }
+  for(const {iid,mr} of list){
+    if(sharedBranch(mr.sourceBranch))continue;
+    // 已经合进他人分支的中间一跳只是路径，进度看那个分支后续的 MR；那个分支还没有 MR 时保留这一跳。
+    const hopTarget=hops.has(iid)&&list.some(other=>other.iid!==iid&&branchFamily(other.mr.sourceBranch)===branchFamily(mr.targetBranch));
+    if(!fromPath(mr)||hopTarget){mrs.delete(iid);if(releaseMerge(mr))mainAt=Math.min(mainAt??Infinity,mr.mergedAt);}
+  }
+  return mainAt;
+}
 async function collectGitlab(source,{since,until,signal,connection,authors,authorMode='email',authorNames,trackedEntries=[],fetchImpl=fetch,now=Date.now}={}){
   if(!connection||gitlabUrl(connection.url)!==gitlabUrl(source.host))throw safe('GitLab 来源与当前连接的实例地址不一致，请重新选择项目');
   const {matches:matchesAuthor}=authorFilter({authors,authorMode,authorNames});
@@ -70,7 +101,7 @@ async function collectGitlab(source,{since,until,signal,connection,authors,autho
     const known=new Map(),bySha=new Map(),details=new Map();
     for(const entry of result){
       if(signal?.aborted)throw safe('GitLab 操作已取消');
-      const mrs=new Map();let count=0;
+      const mrs=new Map(),createdAt=new Map();let count=0;
       for(let page=1;page<=3;page++){
         const response=await client.commitMergeRequests(source.projectId,entry.sourceMeta.sha,page);count+=response.items.length;
         if(count>200)throw safe('GitLab 提交关联 MR 超过 200 项，未保存不完整结果');
@@ -83,11 +114,15 @@ async function collectGitlab(source,{since,until,signal,connection,authors,autho
             const full=details.get(mr.iid);if(full?.iid!==mr.iid||full.project_id!==source.projectId||full.state!=='merged')throw safe('GitLab 返回的 MR 合并信息不完整');mr={...mr,...full};
           }
           const reference=mrReference({...mr,url:repositoryUrl+'/-/merge_requests/'+mr.iid});
-          mrs.set(mr.iid,reference);known.set(mr.iid,reference);
-          for(const id of [mr.merge_commit_sha,mr.squash_commit_sha])if(typeof id==='string'&&/^[0-9a-f]{40,64}$/.test(id)){if(!bySha.has(id))bySha.set(id,new Map());bySha.get(id).set(mr.iid,reference);}
+          mrs.set(mr.iid,{reference,raw:mr});createdAt.set(mr.iid,Date.parse(mr.created_at));
         }
         if(!response.hasMore)break;
         if(page===3)throw safe('GitLab 提交关联 MR 分页不完整');
+      }
+      const carriedMainAt=dropCarriedMrs(mrs,createdAt);
+      for(const [iid,{reference,raw}] of mrs){
+        mrs.set(iid,reference);known.set(iid,reference);
+        for(const id of [raw.merge_commit_sha,raw.squash_commit_sha])if(typeof id==='string'&&/^[0-9a-f]{40,64}$/.test(id)){if(!bySha.has(id))bySha.set(id,new Map());bySha.get(id).set(iid,reference);}
       }
       entry.sourceMeta.mergeRequests=[...mrs.values()];entry.sourceMeta.mrChecked=true;entry.sourceMeta.mrLifecycleChecked=true;entry.sourceMeta.repositoryUrl=repositoryUrl;
       delete entry.sourceMeta.featureBranch;delete entry.sourceMeta.mainSeenAt;
@@ -98,6 +133,8 @@ async function collectGitlab(source,{since,until,signal,connection,authors,autho
         if(mainSeen.has(sha))entry.sourceMeta.mainSeenAt=mainSeen.get(sha);
         else if(await client.inMain(source.projectId,sha).catch(error=>{if(signal?.aborted)throw error;return false;}))entry.sourceMeta.mainSeenAt=now();
       }
+      // 本人路径上的 MR 还没进 main，但代码已被其他 MR 带进 main：按那次合并时间记为进入 main。
+      if(Number.isFinite(carriedMainAt)&&!linked.some(releaseMerge))entry.sourceMeta.mainSeenAt=Math.min(entry.sourceMeta.mainSeenAt??Infinity,carriedMainAt);
       const mrBranches=new Set([...mrs.values()].map(mr=>mr.sourceBranch));
       if(mrBranches.size===1){
         const [branch]=mrBranches;

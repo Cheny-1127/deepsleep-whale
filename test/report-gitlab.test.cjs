@@ -239,3 +239,38 @@ test('a commit merged only to test is marked once main contains it, with one mer
   await collectGitlab(source,{since:NOW-86400000,until:NOW,connection:{url:rootHost,token},authors:user.email,fetchImpl:async raw=>{const p=new URL(raw).pathname;direct.push(p);return reply(p.endsWith('/repository/commits')?[commit('a')]:p.endsWith('/merge_requests')?[testMr,mainMr]:[],{'x-next-page':''});}});
   assert.ok(!direct.some(p=>p.endsWith('/merge_base')||p.endsWith('/refs')),'已有 main MR 时不额外查询');
 });
+
+test('a commit counts only the MRs on the path its own branch takes into main',async()=>{
+  const {collectGitlab}=require('../src/reports/gitlab.cjs'),rootHost='https://gitlab.example.test',source={host:rootHost,projectId:21,project:'ossv/orders'};
+  const at=hour=>`2026-10-26T${String(hour).padStart(2,'0')}:00:00+08:00`;
+  const mr=(iid,source_branch,target_branch,created,merged,state='merged')=>({iid,project_id:21,state,title:'MR '+iid,source_branch,target_branch,created_at:at(created),merged_at:merged==null?null:at(merged)});
+  const run=async items=>{const entries=await collectGitlab(source,{since:NOW-86400000,until:NOW,connection:{url:rootHost,token},authors:user.email,fetchImpl:async raw=>{const p=new URL(raw).pathname;return reply(p.endsWith('/repository/commits')?[commit('a')]:p.endsWith('/merge_requests')?items:[],{'x-next-page':''});}});
+    return {linked:entries.find(entry=>!entry.sourceMeta.event).sourceMeta.mergeRequests.map(value=>value.iid).sort(),events:entries.filter(entry=>entry.sourceMeta.event==='merged').map(entry=>entry.sourceMeta.mergeRequests[0].iid).sort()};};
+
+  // 本人分支 Y 自己合入 main：之后同事从 main 拉出的分支带上这个提交，不算本人工作。
+  const own=run([mr(463,'hotfix-cy-1201-order-timeout','main',8,10),mr(464,'feat/colleague-1201-gift','uat',11,13),mr(465,'hotfix-cy-1201-order-timeout-uat','uat',12,13),mr(466,'fix/colleague-1201-country','main',11,14),mr(467,'feat/colleague-1202-more','uat',15,null,'opened')]);
+  assert.deepEqual(await own,{linked:[463,465],events:[463,465]},'只保留本人分支（含 -uat 测试分支）的 MR');
+
+  // Y 只合进同事分支 X、没有单独合入 main：按 X 进入 uat / main 的 MR 算；无关的同事分支仍不算。
+  const viaColleague=await run([mr(470,'feat-cy-1201-y','feat/colleague-1201-x',8,9),mr(471,'feat/colleague-1201-x','uat',10,11),mr(472,'feat/colleague-1201-x','main',12,13),mr(473,'feat/colleague-1202-other','uat',14,15)]);
+  assert.deepEqual(viaColleague,{linked:[471,472],events:[471,472]},'Y→X 是路径，进度看 X 的 MR');
+
+  // Y 合进 X 之后自己也单独合入了 main：只认 Y 自己的 main MR，X 的 MR 不算。
+  const ownMainToo=await run([mr(480,'feat-cy-1201-y','feat/colleague-1201-x',8,9),mr(481,'feat-cy-1201-y','main',9,10),mr(482,'feat/colleague-1201-x','main',11,12)]);
+  assert.deepEqual(ownMainToo,{linked:[480,481],events:[481]});
+
+  // 只合入 uat、uat 没有进 main：仍是测试中，不记为进入 main。
+  const uatOnly=await collectGitlab(source,{since:NOW-86400000,until:NOW,connection:{url:rootHost,token},authors:user.email,fetchImpl:async raw=>{const p=new URL(raw).pathname;return reply(p.endsWith('/repository/commits')?[commit('a')]:p.endsWith('/merge_requests')?[mr(500,'feat-cy-1201-y','uat',8,9)]:[],{'x-next-page':''});}});
+  assert.equal(uatOnly.find(entry=>!entry.sourceMeta.event).sourceMeta.mainSeenAt,undefined);
+
+  // Y 的 main MR 还开着、没合并：不算单独合入 main，仍按 Y→X→main 的路径认定。
+  assert.deepEqual(await run([mr(510,'feat-cy-1201-y','main',8,null,'opened'),mr(511,'feat-cy-1201-y','feat/colleague-1201-x',8,9),mr(512,'feat/colleague-1201-x','main',10,11)]),{linked:[510,512],events:[512]});
+
+  // 归属不算的分支若确实把代码带进了 main，发布时间仍按那次合并记录。
+  const carriedIn=await collectGitlab(source,{since:NOW-86400000,until:NOW,connection:{url:rootHost,token},authors:user.email,fetchImpl:async raw=>{const p=new URL(raw).pathname;return reply(p.endsWith('/repository/commits')?[commit('a')]:p.endsWith('/merge_requests')?[mr(520,'feat-cy-1201-y','uat',8,9),mr(521,'feat/colleague-1201-z','main',10,12)]:[],{'x-next-page':''});}});
+  const code=carriedIn.find(entry=>!entry.sourceMeta.event);
+  assert.deepEqual(code.sourceMeta.mergeRequests.map(value=>value.iid),[520]);assert.equal(code.sourceMeta.mainSeenAt,Date.parse(at(12)));
+
+  // Y 已合进 X、X 还没有发起任何 MR：保留这一跳，不丢失进展。
+  assert.deepEqual(await run([mr(490,'feat-cy-1201-y','feat/colleague-1201-x',8,9)]),{linked:[490],events:[]});
+});
