@@ -21,8 +21,8 @@ function createArcheryConnection({dataDir,home=process.env.CODEX_HOME||path.join
     return {configFile,defaultFile,valid:Boolean(config),error,permissions:config?{detail:config.canDetail,approve:config.canApprove,reject:config.canReject,execute:config.canExecute}:null};
   }
   function save(value){
-    if(typeof value!=='string'||!path.isAbsolute(value)||path.basename(value)!=='config.toml')throw Error('请选择 Codex 全局 config.toml 文件的绝对路径。');
-    // 先读取校验，再原子保存；不启动 MCP，也不写入用户的 Codex 配置。
+    if(typeof value!=='string'||!path.isAbsolute(value)||path.extname(value).toLowerCase()!=='.toml')throw Error('请选择全局 MCP 配置（.toml）文件的绝对路径。');
+    // 先读取校验，再原子保存路径，配置源文件保持只读。
     readConfig({configFile:value});
     try{
       fs.writeFileSync(file+'.tmp',JSON.stringify({configFile:value}),{mode:0o600});fs.renameSync(file+'.tmp',file);

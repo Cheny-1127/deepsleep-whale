@@ -483,13 +483,13 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
       if(name==='approval-detail')return {value:await archeryConfirmation.detail(event.sender,value)};
       if(name==='open-config'){
         const file=archeryConnection.snapshot().configFile;
-        if(!fs.existsSync(file))throw Error('配置文件不存在，请先选择已有的 Codex 全局 config.toml。');
+        if(!fs.existsSync(file))throw Error('配置文件不存在，请先选择包含 Archery MCP 的 TOML 文件。');
         // 只定位文件，不调用系统默认编辑器，避免 .toml 关联到 Cursor 时意外启动 IDE。
         shell.showItemInFolder(file);
         return {value:true};
       }
       if(name==='choose-config'){
-        const chosen=await dialog.showOpenDialog({title:'选择 Codex 全局 config.toml',defaultPath:archeryConnection.snapshot().configFile,properties:['openFile'],filters:[{name:'Codex 配置',extensions:['toml']}]});
+        const chosen=await dialog.showOpenDialog({title:'选择MCP配置文件',defaultPath:archeryConnection.snapshot().configFile,properties:['openFile'],filters:[{name:'TOML 配置',extensions:['toml']}]});
         return {value:chosen.canceled?null:chosen.filePaths[0]||null};
       }
       if(name==='save-config'){

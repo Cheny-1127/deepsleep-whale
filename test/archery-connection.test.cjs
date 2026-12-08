@@ -5,7 +5,7 @@ function fixture(t){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'archery-source-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const home=path.join(dir,'codex');fs.mkdirSync(home);const other=path.join(dir,'other');fs.mkdirSync(other);
   const text='[mcp_servers.archery]\ncommand="/fixture/archery"\n[mcp_servers.archery.env]\nARCHERY_BASE_URL="https://archery.example.com"\nARCHERY_USERNAME="fixture-user"\nARCHERY_PASSWORD="fixture-secret"\n';
-  const configFile=path.join(other,'config.toml');fs.writeFileSync(configFile,text);
+  const configFile=path.join(other,'archery.toml');fs.writeFileSync(configFile,text);
   return {dir,home,configFile,text,create:()=>createArcheryConnection({dataDir:dir,home})};
 }
 test('missing default source is visible; chosen source persists without copying credentials',t=>{
@@ -15,11 +15,12 @@ test('missing default source is visible; chosen source persists without copying 
   assert.equal(f.create().snapshot().configFile,f.configFile);assert.equal(f.create().read().server.env.ARCHERY_USERNAME,'fixture-user');
   assert.doesNotMatch(JSON.stringify(snapshot),/fixture-secret|fixture-user|command/);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.dir,'archery-connection.json'))),{configFile:f.configFile});
-  assert.equal(fs.readFileSync(f.configFile,'utf8'),f.text,'用户的 Codex 文件不应被修改');
+  assert.equal(fs.readFileSync(f.configFile,'utf8'),f.text,'所选的全局配置文件保持只读');
 });
 test('invalid files and persistence failure preserve the original source',t=>{
   const f=fixture(t),source=f.create();source.save(f.configFile);
-  for(const value of ['relative/config.toml',path.join(f.home,'missing.toml'),null,path.join(f.home,'config.toml')])assert.throws(()=>source.save(value));
+  const invalidExtension=path.join(f.home,'archery.json');fs.writeFileSync(invalidExtension,f.text);
+  for(const value of ['relative/config.toml',invalidExtension,null,path.join(f.home,'config.toml')])assert.throws(()=>source.save(value));
   assert.equal(source.snapshot().configFile,f.configFile);
   fs.writeFileSync(path.join(f.home,'config.toml'),f.text);fs.mkdirSync(path.join(f.dir,'archery-connection.json.tmp'));
   assert.throws(()=>source.save(path.join(f.home,'config.toml')),/保存失败/);assert.equal(source.snapshot().configFile,f.configFile);

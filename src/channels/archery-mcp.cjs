@@ -29,10 +29,10 @@ function readArcheryConfig({home=process.env.CODEX_HOME||path.join(os.homedir(),
     const file=configFile||path.join(home,'config.toml');
     if(fs.statSync(file).size>1024*1024)throw new Error();
     data=parse(fs.readFileSync(file,'utf8'));
-  }catch {throw configError('无法读取全局 Codex 配置，请检查 config.toml。');}
+  }catch {throw configError('无法读取全局 MCP 配置，请检查所选 TOML 文件。');}
   const entry=data.mcp_servers?.archery;
-  if(!entry)throw configError('尚未配置全局 Archery MCP，请先在 Codex 中添加 archery。');
-  if(entry.enabled===false)throw configError('全局 Archery MCP 已停用，请先在 Codex 中启用。');
+  if(!entry)throw configError('尚未配置全局 Archery MCP，请在所选文件中添加 mcp_servers.archery。');
+  if(entry.enabled===false)throw configError('全局 Archery MCP 已停用，请检查所选文件中的启用设置。');
   if((Array.isArray(entry.enabled_tools)&&!entry.enabled_tools.includes('work_order_pending_list'))||
     entry.disabled_tools?.includes('work_order_pending_list'))throw configError('全局 Archery MCP 未开放待审核列表工具。');
   if(entry.url||typeof entry.command!=='string'||!path.isAbsolute(entry.command)||

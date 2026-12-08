@@ -67,7 +67,7 @@ npm start
 | Cursor 提醒 | 支持对应 Hooks 的本机 Cursor | Hooks 配置 → Cursor 总开关 | 真实 Cursor 任务触发事件，最近接收时间更新 |
 | 微信远程任务 | 微信扫码、本机已配置并可用的 Codex 或 Cursor CLI、联系人授权 | 微信接入 → 扫码连接、微信设置 | 先确认连接，再选择项目或对话，发问题并收到回复 |
 | 邮箱接收 | 已开启 IMAP 的邮箱、客户端专用密码或授权码 | 邮箱接收 | 最近邮件列表成功更新，能打开一封邮件 |
-| Archery 待处理 | 本项目适配的 Archery MCP、全局 MCP 配置、服务端账号及权限 | Codex 全局配置、Archery 页面 | 待处理列表刷新成功；无待办也可以是正常结果 |
+| Archery 待处理 | 本项目适配的 Archery MCP、全局 MCP 配置、服务端账号及权限 | 全局 MCP 配置、Archery 页面 | 待处理列表刷新成功；无待办也可以是正常结果 |
 | 上游账号额度、消费排行 | Sub2API 管理 Key、匹配的服务地址和管理接口 | 项目 `.env`、API 额度 | 手动刷新成功，账号或排行数据按权限与实际数据展示 |
 | 桌宠流量跟踪条 | 已成功同步的上游账号额度、选定的跟踪账号及有效的 7 天额度 | API 额度 → 流量跟踪配置 | 桌宠额度条显示所选账号的 7 天剩余比例 |
 | X 消息订阅 | 可访问 X 公开页面的网络、订阅账号 | 消息订阅 → 订阅管理 | 添加账号后立即检查，取得页面可见动态 |
@@ -160,14 +160,14 @@ Cursor 通过已登录的 CLI，以 Ask 模式执行只读排查，不复用 Cur
 
 1. 已有可访问的 Archery 服务及可登录账号；本地 MCP 面向 Archery 1.14 适配，其他版本需另行核对。桌宠不包含 Archery 服务端。
 2. 安装我们维护并适配的 Archery MCP 及其 Python 运行环境，取得可执行程序绝对路径。它是独立项目，不随桌宠安装；步骤见 [Archery MCP 安装与启动说明](https://github.com/Cheny-1127/archery-mcp#安装与启动)。需提供 `work_order_pending_list`，通过还需 `work_order_approve`，拒绝还需 `work_order_terminate`；待执行列表需 `work_order_list`，执行还需 `work_order_execute`。
-3. 在桌宠读取的全局 `config.toml` 中注册 MCP 启动入口。账号配置沿用 MCP 已有配置，由 MCP 自行加载，无需在桌宠重复配置。
+3. 在桌宠读取的全局 TOML 文件中注册 MCP 启动入口。账号配置由 MCP 自行加载。
 4. 核对工具启停策略与 Archery 服务端账号权限，再在桌宠中开启模块并刷新。仅需查看时，只需开放列表工具；审批还需要对应工具和账号审批权限。
 
 缺少第 1–3 项时，开启模块不能完成接入；列表读取成功也不能证明审批权限可用。该模块由桌宠直接启动 MCP，无需先发起 Codex 模型对话。
 
 Archery 页首次未配置时展开配置区，已有有效配置时默认收起；“在文件夹中显示”定位当前选定文件，不调用系统默认编辑器。连接状态以实际列表读取结果为准，开启自动刷新不代表已连接。
 
-在小屋 **Archery → Archery MCP 配置** 中选择已有的 Codex 全局 `config.toml`，点击“保存并连接”。默认路径为 `$CODEX_HOME/config.toml`（未设置时是 `~/.codex/config.toml`），也可选择其他 Codex 配置目录下的文件。小屋仅将文件路径保存到本机 `archery-connection.json`，不会修改 Codex 配置或复制账号密码；待审核列表使用所选文件，重启保留。配置验证失败时保留旧来源；处理中禁止切换。可点击“使用默认路径”，再保存恢复默认来源。
+在小屋 **Archery → Archery MCP 配置** 中选择包含 `mcp_servers.archery` 的全局 TOML 文件，点击“保存并连接”。小屋将所选路径保存到本机 `archery-connection.json`，重启后继续使用。配置验证失败时保留原路径，工单处理中暂不可切换。点击“使用默认路径”会填入 `$CODEX_HOME/config.toml`（未设置时为 `~/.codex/config.toml`）。
 
 桌宠读取所选全局配置中的 `mcp_servers.archery`，只支持本地 stdio 启动方式。`command` 必须是可执行程序的绝对路径；如果提供 `cwd`，也须为绝对路径。不会从项目局部配置或远程 MCP URL 读取此连接。
 
