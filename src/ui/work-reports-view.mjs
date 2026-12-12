@@ -1,7 +1,7 @@
 import {confirmAction} from './confirm-dialog.mjs';
 import {showView} from './hooks-view.mjs';
 import {createReportGitlabView} from './report-gitlab-view.mjs';
-import {reportMarkdownHtml} from './report-markdown.mjs';
+import {reportMarkdownHtml,weeklyWorkClipboard} from './report-markdown.mjs';
 import {createWeekHistoryView} from './report-week-history-view.mjs';
 import {createViewToggle,viewToggleHtml} from './report-view-toggle.mjs';
 import {dateKeyIn,formatIn,noonOf} from './time-zone.mjs';
@@ -19,7 +19,7 @@ export function createWorkReportsView(){
     <p id="report-error" class="ui-alert" role="alert" hidden></p><p id="report-feedback" class="report-note" role="status" hidden></p>
     <section id="report-daily" role="tabpanel" aria-labelledby="report-daily-tab"><div id="report-recent-days" class="report-recent-days" role="group" aria-label="最近7天"></div><div class="report-toolbar"><label>工作日期<input id="report-date" type="date" min="2000-01-01" max="2099-12-31"></label><div class="report-actions"><button id="report-repair-day" class="outline" hidden>重试关联</button><button id="report-collect" class="outline">采集当天</button><button id="report-merge" class="outline" disabled>合并同一事项</button><button id="report-preview-day" class="outline">预览日报</button></div></div><p id="report-day-summary" class="report-note"></p><details id="report-source-status" class="report-source-status"><summary id="report-source-summary">采集状态</summary><p id="report-source-range" class="report-note"></p><div id="report-sources" class="report-note"></div></details><section id="report-matches" class="report-matches" aria-labelledby="report-matches-heading" hidden><h2 id="report-matches-heading"></h2><p id="report-matches-note" class="report-note"></p><div id="report-match-list" class="report-match-list"></div><p id="report-matches-limit" class="report-note" hidden>本次检查或展示的关联数量已达上限，仍可能有未发现的重复事项，可继续手动核对。</p><div id="report-matches-actions" class="report-actions"></div></section><div id="report-list" class="report-list"></div></section>
     <section id="report-weekly" role="tabpanel" aria-labelledby="report-weekly-tab" hidden><div class="report-toolbar"><div class="report-week-range"><label>汇总开始日期<input id="report-week-start" type="date" min="2000-01-01" max="2099-12-31"></label><label>采集截止日期<input id="report-week-date" type="date" min="2000-01-01" max="2099-12-31"></label><button id="report-week-auto-range" class="outline" type="button">按历史自动确定</button></div><div class="report-actions"><button id="report-history-week" class="outline">历史周报</button><button id="report-generate" class="outline">生成基础周报</button><button id="report-generate-ai" class="primary" title="使用已配置的 AI，将基础周报按周报模板整理">AI 整理周报</button><button id="report-save-week" class="outline">保存草稿</button><button id="report-archive-week" class="outline">归档到 Obsidian</button></div></div><p class="report-note">先汇总每日工作生成基础周报，再用 AI 按你的模板整理。默认从上次周报截止日的下一天开始；历史中有测试稿或需要重写时，可修改开始日期，或在历史周报中选择“从这份之后汇总”。生成仅汇总已有工作记录。</p><div class="ui-card report-week-card"><p id="report-week-status" class="report-note">基础周报与 AI 周报分别保存，都可以编辑和归档。</p>
-      <div class="report-view-bar"><div class="ui-tabs" role="tablist" aria-label="周报版本"><button id="report-week-base-tab" type="button" role="tab" aria-selected="true" aria-controls="report-week-preview report-week-source">基础周报</button><button id="report-week-ai-tab" type="button" role="tab" aria-selected="false" aria-controls="report-week-preview report-week-source" tabindex="-1" disabled>AI 周报</button></div>${viewToggleHtml('report-week-view-toggle')}</div>
+      <div class="report-view-bar"><div class="ui-tabs" role="tablist" aria-label="周报版本"><button id="report-week-base-tab" type="button" role="tab" aria-selected="true" aria-controls="report-week-preview report-week-source">基础周报</button><button id="report-week-ai-tab" type="button" role="tab" aria-selected="false" aria-controls="report-week-preview report-week-source" tabindex="-1" disabled>AI 周报</button></div><button id="report-copy-week-work" class="outline" type="button" title="复制分组标题和编号列表，可直接粘贴到飞书周报" hidden>复制本周工作内容</button>${viewToggleHtml('report-week-view-toggle')}</div>
       <article id="report-week-preview" class="report-markdown" tabindex="0"><p class="report-note">点击“生成基础周报”查看汇总结果。</p></article><div id="report-week-source" hidden><textarea id="report-week-content" class="report-preview" aria-label="周报 Markdown 源码" placeholder="点击生成基础周报，连续汇总上次截止之后的工作记录。生成内容以已记录事实为依据，可在这里补充总结。"></textarea></div></div></section>
     <dialog id="report-entry-dialog" class="ui-dialog" aria-labelledby="report-entry-heading"><form id="report-entry-form"><h2 id="report-entry-heading">记录工作</h2><div class="report-grid">${field('date','工作日期','date','required')}${field('project','所属项目','text','maxlength="100" placeholder="例如：用户中心"')}<label class="report-field report-wide">工作标题<input name="title" maxlength="200" required placeholder="例如：完成支付超时问题修复"></label><label class="report-field">状态<select name="status"><option value="done">已完成</option><option value="blocked">问题 / 阻塞</option><option value="planned">工作计划</option></select></label>${check('included','纳入日报与周报')}<label class="report-field report-wide">工作内容与成果<textarea name="details" maxlength="4000" rows="5" placeholder="粘贴处理结果、验证结论或需要跟进的问题。"></textarea></label><label class="report-field report-wide">来源 / 证据<input name="evidence" maxlength="2000" placeholder="提交编号、发版链接或相关说明"></label></div><p id="report-entry-error" class="ui-alert" role="alert" hidden></p><div class="report-dialog-actions"><button type="button" class="outline" data-close="entry-dialog">取消</button><button class="primary" type="submit">保存工作</button></div></form></dialog>
     <dialog id="report-work-dialog" class="ui-dialog" aria-labelledby="report-work-heading"><form id="report-work-form"><h2 id="report-work-heading">合并为同一事项</h2>
@@ -351,6 +351,7 @@ export function createWorkReportsView(){
   const weekLabel=()=>weekKind==='ai'?'AI 周报':'基础周报';
   function displayWeek(result,date,kind=weekKind){
     ++weekLoad;week=result;weekStart=result.start;weekDate=date;weekKind=kind==='ai'&&week.aiDraft?'ai':'base';
+    $('copy-week-work').hidden=weekKind!=='ai';
     const draft=weekKind==='ai'?week.aiDraft:week;
     $('week-start').value=weekStart;$('week-date').value=date;$('week-content').value=draft.content;weekDirty=false;
     for(const name of ['base','ai']){const tab=$('week-'+name+'-tab'),active=weekKind===name;tab.setAttribute('aria-selected',String(active));tab.tabIndex=active?0:-1;tab.disabled=name==='ai'&&!week.aiDraft;}
@@ -402,6 +403,18 @@ export function createWorkReportsView(){
     const select=()=>run(tab,async()=>{if(weekKind===name||!week)return;if(weekDirty&&!(await confirmAction({owner:page,title:'切换周报版本？',message:'当前未保存的修改会丢失，请先保存草稿，或确认放弃修改。',confirmLabel:'放弃并切换'})))return;displayWeek(week,weekDate,name);});
     tab.addEventListener('click',select);tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const next=event.key==='Home'?'base':event.key==='End'?'ai':name==='base'?'ai':'base';if(!$('week-'+next+'-tab').disabled){$('week-'+next+'-tab').click();$('week-'+next+'-tab').focus();}});
   }
+  $('copy-week-work').addEventListener('click',()=>run($('copy-week-work'),async()=>{
+    currentPeriod();
+    message('');
+    const {text,html}=weeklyWorkClipboard($('week-content').value);
+    try{
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/plain':new Blob([text],{type:'text/plain'}),
+        'text/html':new Blob([html],{type:'text/html'})
+      })]);
+    }catch{throw Error('复制失败，请回到周报窗口重试。');}
+    message('已复制本周工作内容，可直接粘贴到飞书周报。');
+  }));
   $('week-content').addEventListener('input',()=>{weekDirty=true;$('week-status').textContent=weekLabel()+' · 有未保存的修改';});
   for(const name of ['start','date'])$('week-'+name).addEventListener('change',()=>{
     if(working){$('week-'+name).value=name==='start'?weekStart:weekDate;return;}

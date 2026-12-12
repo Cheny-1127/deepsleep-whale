@@ -36,3 +36,11 @@ test('numbered lines render as ordered lists and stay separate from bullet lists
   assert.equal(await render('3) 第三项\n4) 第四项'),'<ol start="3"><li>第三项</li><li>第四项</li></ol>');
   assert.equal(await render('- 无序\n1. 有序'),'<ul><li>无序</li></ul><ol><li>有序</li></ol>');
 });
+
+test('weekly work copies only the field body with independent rich and plain numbering',async()=>{
+  const {weeklyWorkClipboard}=await import('../src/ui/report-markdown.mjs');
+  const result=weeklyWorkClipboard('# 周报\r\n## 本周工作内容\r\n### 功能交付\n1. 新增 A & B\n\n2. 新增页面\n### 迭代完善\n- 修复 <img>\n## 本周工作思考\n1. 不复制\n## 下周工作计划\n1. 不复制');
+  assert.equal(result.text,'功能交付\n1. 新增 A & B\n2. 新增页面\n\n迭代完善\n1. 修复 <img>');
+  assert.equal(result.html,'<p><strong>功能交付</strong></p><ol><li>新增 A &amp; B</li><li>新增页面</li></ol><p><br></p><p><strong>迭代完善</strong></p><ol><li>修复 &lt;img&gt;</li></ol>');
+  for(const empty of ['## 下周工作计划\n1. 计划','## 本周工作内容\n### 功能交付\n## 来源记录\n1. 日报'])assert.throws(()=>weeklyWorkClipboard(empty),/未找到/);
+});

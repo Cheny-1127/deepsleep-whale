@@ -44,3 +44,24 @@ export function reportMarkdownHtml(markdown){
   }
   flushParagraph();flushQuote();closeLists();return output.join('');
 }
+
+// 飞书已有字段标题。每组单独生成有序列表，纯文本也保留从 1 开始的编号。
+export function weeklyWorkClipboard(markdown){
+  const groups=[];let group,inside=false;
+  for(const raw of markdown.split('\n')){
+    const line=raw.trim();
+    if(!inside){inside=/^##\s+本周工作内容$/.test(line);continue;}
+    if(/^#{1,2}\s/.test(line))break;
+    if(!line||line.startsWith('>'))continue;
+    const heading=line.match(/^#{3,6}\s+(.+)$/);
+    if(heading){group={title:heading[1],items:[]};groups.push(group);continue;}
+    if(!group){group={title:'',items:[]};groups.push(group);}
+    group.items.push(line.replace(/^(?:(?:[-*+]|\d+[.)])\s+|\d+、\s*)/,''));
+  }
+  const filled=groups.filter(group=>group.items.length);
+  if(!filled.length)throw Error('未找到可复制的本周工作内容，请检查源码中的「## 本周工作内容」和工作条目。');
+  const text=filled.map(({title,items})=>[title,...items.map((item,i)=>`${i+1}. ${item}`)].filter(Boolean).join('\n')).join('\n\n');
+  const html=filled.map(({title,items})=>(title?'<p><strong>'+escapeHtml(title)+'</strong></p>':'')+
+    '<ol>'+items.map(item=>'<li>'+escapeHtml(item)+'</li>').join('')+'</ol>').join('<p><br></p>');
+  return {text,html};
+}
