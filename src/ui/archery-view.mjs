@@ -17,6 +17,14 @@ export function createArcheryView() {
     confirmationToken=request.token;
     let confirmed=false,reason=null;
     try{
+      if(request.operation==='gitlab-approve'){
+        const item=request.item;
+        confirmed=await confirmAction({owner:$('gitlab'),title:`审批通过 ${item.project}!${item.iid}？`,
+          message:`${item.draft?'草稿 · ':''}${item.title}\n${item.source} → ${item.target}\n提交版本 ${item.sha.slice(0,12)}\n将以 @${item.username} 在 ${item.host} 提交审批。若已设置自动合并，满足条件后 GitLab 可能自动合并。`,
+          content:item.conflict?reviewNode('div','mr-warning','存在合并冲突，审批通过后仍需解决冲突。'):null,
+          confirmLabel:'审批通过'});
+        return;
+      }
       const item=request.item,executing=request.operation==='execute',rejecting=request.operation==='reject',label=executing?'执行':rejecting?'审核拒绝':'审核通过';
       const detail=createApprovalDetail(request),content=rejecting?document.createElement('div'):detail;
       if(rejecting){
@@ -247,7 +255,7 @@ export function createArcheryView() {
     if(busy)return;
     const stamp=++sequence;
     try {const [data,source]=await Promise.all([invoke('snapshot'),invoke('connection')]);if(stamp===sequence){render(data);renderConnection(source);}}
-    catch {if(stamp===sequence){$('error').textContent='无法读取 Archery 状态，请稍后重试。';$('error').hidden=false;}}
+    catch {if(stamp===sequence){$('error').textContent='无法读取工单列表状态，请稍后重试。';$('error').hidden=false;}}
   }
   async function act(name,value) {
     if(busy||latest?.refreshing)return;
@@ -303,6 +311,117 @@ export function createArcheryView() {
       }
     }
   });
+  let reviewPage=1,reviewBusy=false;
+  function reviewError(error){
+    $('gitlab-error').hidden=!error;
+    $('gitlab-error').textContent=error?.message||'';
+  }
+  function reviewNode(tag,className,text=''){
+    const node=document.createElement(tag);node.className=className;node.textContent=text;return node;
+  }
+  function reviewRow(item){
+    const row=reviewNode('article','mr-row'),approve=reviewNode('button','primary'),button=reviewNode('button','mr-summary');
+    const project=reviewNode('span','mr-project',item.project.split('/').at(-1)),title=reviewNode('span','mr-title',(item.draft?'草稿 · ':'')+item.title);
+    project.title=item.project;title.title=item.title;
+    const identity=reviewNode('span','mr-identity');
+    identity.append(project,reviewNode('span','mr-id','!'+item.iid));
+    const target=reviewNode('span','mr-target '+(['main','master'].includes(item.target)?'mr-main':['test','uat'].includes(item.target)?'mr-test':''),item.target);
+    target.title='目标分支 '+item.target;
+    button.type='button';button.setAttribute('aria-expanded','false');
+    const label=reviewNode('span','mr-label'),badge=reviewNode('span','mr-badge');
+    label.append(badge,title);
+    button.append(identity,label,reviewNode('span','mr-author',item.author),target);
+    const detail=reviewNode('div','mr-detail'),stats=reviewNode('div','mr-stats'),link=reviewNode('a','mr-link',item.title);
+    detail.hidden=true;detail.id='mr-'+item.key;button.setAttribute('aria-controls',detail.id);
+    link.href=item.webUrl;link.title=item.title;stats.setAttribute('role','status');
+    function showConflict(conflict){
+      row.className=conflict===true?'mr-row mr-conflict':conflict===false?'mr-row mr-clear':'mr-row';
+      badge.hidden=conflict===false;
+      badge.textContent=conflict===true?'冲突':conflict===false?'':'未知';
+      badge.title=conflict===true?'存在合并冲突':conflict===false?'':'冲突状态未知';
+    }
+    showConflict(item.conflict);
+    const branches=reviewNode('div','mr-branches'),source=reviewNode('span','mr-source',item.source);
+    source.title='源分支 '+item.source;
+    branches.append(source,reviewNode('span','mr-arrow','→'),reviewNode('span',target.className,item.target));
+    detail.append(link,branches,stats);
+    let loading=false;
+    button.addEventListener('click',async()=>{
+      detail.hidden=!detail.hidden;button.setAttribute('aria-expanded',String(!detail.hidden));
+      if(detail.hidden||loading)return;
+      loading=true;stats.textContent='正在读取变更…';
+      try{
+        const data=await invoke('gitlab-detail',item.key);
+        showConflict(data.conflict);
+        stats.textContent=`变更文件 ${data.changes??'待统计'}`;
+      }catch(error){stats.textContent=error.message;}
+      finally{loading=false;}
+    });
+    link.addEventListener('click',async event=>{
+      event.preventDefault();reviewError(null);
+      try{await invoke('gitlab-open',item.key);}catch(error){reviewError(error);}
+    });
+    approve.type='button';approve.className='primary';approve.textContent='审批通过';
+    approve.addEventListener('click',async()=>{
+      if(reviewBusy)return;
+      reviewBusy=true;reviewError(null);
+      const controls=[$('gitlab-refresh'),...$('gitlab').querySelectorAll('button:enabled')];
+      for(const control of controls)control.disabled=true;
+      $('gitlab-feedback').textContent='';
+      try{
+        if(await invoke('gitlab-approve',item.key)){
+          row.remove();
+          $('gitlab-count').textContent=String($('gitlab-list').childElementCount);
+          $('gitlab-heading').hidden=!$('gitlab-list').childElementCount;
+          $('gitlab-feedback').textContent=`已审批通过 ${item.project}!${item.iid}。`;
+        }
+      }catch(error){reviewError(error);}
+      finally{reviewBusy=false;for(const control of controls)control.disabled=false;}
+    });
+    row.append(button,approve,detail);return row;
+  }
+  async function loadReviews(page){
+    if(reviewBusy)return;
+    reviewBusy=true;reviewError(null);
+    $('gitlab-refresh').disabled=$('gitlab-previous').disabled=$('gitlab-next').disabled=true;
+    $('gitlab-feedback').textContent='';
+    $('gitlab-heading').hidden=true;
+    $('gitlab-status').textContent='正在读取 GitLab 合并请求…';
+    $('gitlab-list').replaceChildren();$('gitlab-count').textContent=$('gitlab-page').textContent='';
+    try{
+      const result=await invoke('gitlab-reviews',page);
+      reviewPage=result.page;
+      $('gitlab-list').replaceChildren(...result.items.map(reviewRow));
+      $('gitlab-heading').hidden=!result.items.length;
+      $('gitlab-status').textContent=result.failed?`本页有 ${result.failed} 条无法核实权限。`:result.items.length?'':'本页暂无可审批的 MR。';
+      $('gitlab-count').textContent=String(result.items.length);
+      $('gitlab-page').textContent=`来源第 ${reviewPage} 页${result.hasMore?' · 还有下一页':''}`;
+      $('gitlab-previous').disabled=reviewPage<=1;$('gitlab-next').disabled=!result.hasMore;
+    }catch(error){reviewPage=1;$('gitlab-status').textContent='';reviewError(error);}
+    finally{reviewBusy=false;$('gitlab-refresh').disabled=false;}
+  }
+  for(const name of ['orders','gitlab']){
+    const tab=$('to-'+name),gitlab=name==='gitlab';
+    tab.addEventListener('click',()=>{
+      if(!$(name).hidden)return;
+      $('orders').hidden=$('count').hidden=$('refresh').hidden=gitlab;
+      $('gitlab').hidden=$('gitlab-refresh').hidden=!gitlab;
+      for(const id of ['orders','gitlab']){
+        $('to-'+id).setAttribute('aria-selected',String(id===name));
+        $('to-'+id).tabIndex=id===name?0:-1;
+      }
+      if(gitlab)void loadReviews(reviewPage);
+    });
+    tab.addEventListener('keydown',event=>{
+      if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+      event.preventDefault();
+      const next=$(event.key==='Home'||(event.key!=='End'&&gitlab)?'to-orders':'to-gitlab');
+      next.click();next.focus();
+    });
+  }
+  $('gitlab-refresh').addEventListener('click',()=>void loadReviews(reviewPage));
+  $('gitlab-previous').addEventListener('click',()=>void loadReviews(reviewPage-1));
+  $('gitlab-next').addEventListener('click',()=>void loadReviews(reviewPage+1));
   $('status').addEventListener('click',()=>{if(latest)void act('set-enabled',latest.enabled===false);});
   $('refresh').addEventListener('click',()=>void act('refresh'));
   $('previous').addEventListener('click',()=>void act('page',latest.page-1));

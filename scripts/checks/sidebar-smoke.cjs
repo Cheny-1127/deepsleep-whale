@@ -72,7 +72,7 @@ async function hold(id) {
   await panel.locator('#sidebar-organize').click();
   await panel.getByRole('button',{name:'收进更多：Hooks 配置',exact:true}).click();await settled();
   assert.equal(await panel.locator('#hooks-view').isVisible(),true);assert.match(await panel.locator('#sidebar-more-toggle').getAttribute('aria-label'),/当前/);
-  await panel.getByRole('button',{name:'收进更多：Archery',exact:true}).click();await settled();
+  await panel.getByRole('button',{name:'收进更多：工单列表',exact:true}).click();await settled();
   await panel.locator('#sidebar-more-toggle').click();
   for(const width of [860,1060]) {
     await app.evaluate(({BrowserWindow},width)=>BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('/index.html')).setSize(width,900),width);
@@ -109,7 +109,7 @@ async function hold(id) {
   await panel.getByRole('button',{name:'移回常用：Hooks 配置',exact:true}).click();await settled();assert.equal((await state()).visible.at(-1),'hooks');
   // 保存失败回滚：只破坏测试目录的临时文件位置，绝不触碰真实配置。
   fs.mkdirSync(path.join(dir,'sidebar.json.tmp'));
-  const beforeFailure=await state();await panel.getByRole('button',{name:'移回常用：Archery',exact:true}).click();await settled();
+  const beforeFailure=await state();await panel.getByRole('button',{name:'移回常用：工单列表',exact:true}).click();await settled();
   assert.match(await panel.locator('#sidebar-feedback').textContent(),/保存失败/);assert.deepEqual(await state(),beforeFailure);assert.equal(await panel.locator('#sidebar-more-list #nav-archery').count(),1);
   fs.rmdirSync(path.join(dir,'sidebar.json.tmp'));
   // 键盘整理和小窗口布局。

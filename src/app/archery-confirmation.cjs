@@ -26,7 +26,7 @@ function createArcheryConfirmation({getWindow=()=>null,timeoutMs=5*60*1000,confi
       for(const event of ['hide','close'])listen(window,event);
       timer=setTimeout(cancel,timeoutMs);timer.unref?.();
       // 动作来自主进程已校验的调用；页面回复只消费令牌，审核令牌不能授权后续执行。
-      try{sender.send('archery-confirmation',{token,item,operation:['execute','reject'].includes(preview.operation)?preview.operation:'approve',cachedDetail:preview.cachedDetail||null,canDetail:preview.canDetail===true});}catch{finish(false);}
+      try{sender.send('archery-confirmation',{token,item,operation:['execute','reject','gitlab-approve'].includes(preview.operation)?preview.operation:'approve',cachedDetail:preview.cachedDetail||null,canDetail:preview.canDetail===true});}catch{finish(false);}
     });
   }
   function reply(sender,value) {

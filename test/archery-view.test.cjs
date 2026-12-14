@@ -216,12 +216,12 @@ test('late detail content is discarded when the account revision changes during 
   assert.ok(!current.children[2].children.some(c=>c.textContent.includes('old-account-sql')));
 });
 
-test('navigation preserves menu order and Archery name with decorative SVG icons',()=>{
+test('navigation preserves menu order and work order label with decorative SVG icons',()=>{
   const html=fs.readFileSync(path.join(__dirname,'../src/ui/index.html'),'utf8');
   const nav=[...html.matchAll(/id="nav-([a-z]+)"[^>]*>([\s\S]*?)<\/button>/g)];
   assert.deepEqual(nav.map(match=>match[1]),['home','subscriptions','archery','hooks','wechat','mail','quota','shortcuts','planner','reports']);
-  assert.equal(nav[2][2].replace(/<[^>]*>/g,'').trim(),'Archery');
-  assert.ok(html.includes('<h1 id="archery-heading">Archery</h1>'));
+  assert.equal(nav[2][2].replace(/<[^>]*>/g,'').trim(),'工单列表');
+  assert.ok(html.includes('<h1 id="archery-heading">工单列表</h1>'));
 });
 
 test('connection settings preserve draft across polling and save only the chosen path',async()=>{
@@ -283,4 +283,55 @@ test('large-detail questions from the main process use the in-app dialog stacked
   assert.deepEqual(JSON.parse(JSON.stringify(f.calls.at(-1))),{name:'confirm-large-detail',value:{token:'large-1',confirmed:true}});
   f.setConfirmed(false);await f.large({token:'large-2',item:{id:780,title:'x',bytes:1}});
   assert.deepEqual(JSON.parse(JSON.stringify(f.calls.at(-1))),{name:'confirm-large-detail',value:{token:'large-2',confirmed:false}});
+});
+
+test('GitLab switch keeps the order list, requests approval by opaque key and confirms the exact MR',async()=>{
+  const f=fixture(),item={key:'row-key',webUrl:'https://example.test/team/app/-/merge_requests/7',conflict:true,project:'team/app',iid:7,sha:'a'.repeat(40),source:'feat',target:'main',author:'dev',username:'cy',host:'https://example.test',title:'新增查询'};
+  f.set({items:[{id:566,title:'工单'}]});await f.sync();
+  const order=f.get('list').children[0];
+  f.get('gitlab').hidden=true;
+  f.set({items:[item]});f.get('to-gitlab').click();await tick();
+  assert.ok(f.get('orders').hidden);assert.equal(f.get('gitlab').hidden,false);
+  const row=f.get('gitlab-list').children[0],approve=row.children[1];
+  assert.equal(row.children[0].children[1].children[1].textContent,item.title);
+  assert.match(row.className,/mr-conflict/);
+  const badge=row.children[0].children[1].children[0];
+  assert.equal(badge.textContent,'冲突');assert.equal(badge.title,'存在合并冲突');
+  assert.equal(row.children[0].children[2].textContent,item.author);
+  assert.match(row.children[0].children[3].className,/mr-main/);
+  f.set({changes:'12',conflict:true});
+  row.children[0].click();await tick();
+  assert.equal(row.children[2].hidden,false);
+  const details=row.children[2].children;
+  assert.equal(details[0].textContent,item.title);assert.equal(details[2].textContent,'变更文件 12');
+  assert.deepEqual(details[1].children.map(node=>node.textContent),['feat','→','main']);
+  assert.match(details[1].children[2].className,/mr-main/);
+  assert.equal(details[0].tagName,'a');assert.equal(details[0].href,item.webUrl);assert.equal(details[0].title,item.title);
+  let prevented=false;
+  await details[0].handlers.click({preventDefault(){prevented=true;}});
+  assert.ok(prevented);
+  assert.ok(f.calls.some(c=>c.name==='gitlab-open'&&c.value===item.key));
+  row.children[0].click();assert.equal(row.children[2].hidden,true);
+  f.get('gitlab').querySelectorAll=()=>[approve];
+  row.remove=()=>f.get('gitlab-list').replaceChildren();
+  approve.click();await tick();
+  assert.ok(f.calls.some(c=>c.name==='gitlab-approve'&&c.value===item.key));
+  assert.match(f.get('gitlab-feedback').textContent,/team\/app!7/);
+  await f.confirmation({operation:'gitlab-approve',item,token:'once'});
+  const dialog=f.confirmations[0];assert.match(dialog.title,/team\/app!7/);
+  assert.match(dialog.content.textContent,/存在合并冲突/);assert.match(dialog.message,/feat → main/);assert.match(dialog.message,/aaaaaaaaaaaa/);
+  assert.ok(f.calls.some(c=>c.name==='confirm-approval'&&c.value.token==='once'&&!c.value.confirmed));
+  f.get('to-orders').click();assert.ok(f.get('gitlab').hidden);assert.equal(f.get('orders').hidden,false);
+  assert.equal(f.get('list').children[0],order);
+});
+
+test('GitLab only highlights confirmed conflict-free rows in green',async()=>{
+  const f=fixture();f.get('gitlab').hidden=true;
+  f.set({items:[false,null].map((conflict,i)=>({key:String(i),project:'team/app',title:'更新',target:'main',conflict}))});
+  f.get('to-gitlab').click();await tick();
+  const [clear,unknown]=f.get('gitlab-list').children;
+  assert.match(clear.className,/mr-clear/);
+  assert.equal(clear.children[0].children[1].children[0].hidden,true);
+  assert.doesNotMatch(unknown.className,/mr-clear|mr-conflict/);
+  assert.equal(unknown.children[0].children[1].children[0].textContent,'未知');
 });

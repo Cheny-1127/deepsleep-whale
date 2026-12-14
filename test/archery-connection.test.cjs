@@ -41,3 +41,20 @@ test('MCP owns credential loading; desktop accepts a launch entry without duplic
   assert.equal(source.snapshot().valid,true);assert.deepEqual(source.read().server.env,{});
   assert.equal(source.read().baseUrl,'');
 });
+test('GitLab uses the selected private TOML without exposing its key to the UI or MCP',t=>{
+  const f=fixture(t),source=f.create();
+  source.save(f.configFile);
+  fs.chmodSync(f.configFile,0o600);
+  assert.throws(()=>source.readGitlab(),/api_key/);
+  const config=f.text+'\n[gitlab]\nurl="https://gitlab.example.test"\nusername="reviewer"\napi_key="private-fixture"\n';
+  fs.writeFileSync(f.configFile,config);
+  assert.deepEqual(source.readGitlab(),{url:'https://gitlab.example.test',username:'reviewer',token:'private-fixture'});
+  assert.doesNotMatch(JSON.stringify([source.snapshot(),source.read()]),/private-fixture/);
+  if(process.platform!=='win32'){
+    fs.chmodSync(f.configFile,0o644);assert.throws(()=>source.readGitlab(),/权限/);fs.chmodSync(f.configFile,0o600);
+  }
+  fs.writeFileSync(f.configFile,config.replace('private-fixture','rotated-key'));
+  assert.equal(source.readGitlab().token,'rotated-key');
+  fs.writeFileSync(f.configFile,config+'api_key="private-fixture"');
+  assert.throws(()=>source.readGitlab(),err=>/TOML/.test(err.message)&&!err.message.includes('private-fixture'));
+});

@@ -39,6 +39,7 @@ const {createModuleSettings}=require('./module-settings.cjs');
 const {createModuleRuntime}=require('./module-runtime.cjs');
 const {createPlanner}=require('./planner.cjs');
 const {createWorkReports}=require('./work-reports.cjs');
+const {createGitlabReviews}=require('../channels/gitlab-reviews.cjs');
 const {createGitlabStore}=require('../reports/gitlab-store.cjs');
 const {createAiStore}=require('../ai/store.cjs');
 const {createAiService}=require('../ai/service.cjs');
@@ -57,6 +58,7 @@ app.setPath('userData', dataDir);
 app.setName('鲸鱼娘');
 if (!app.requestSingleInstanceLock()) { app.quit(); } else {
   const archeryConnection=createArcheryConnection({dataDir});
+  const gitlabReviews=createGitlabReviews({readConnection:archeryConnection.readGitlab,openExternal:url=>shell.openExternal(url)});
   const largeDetailConfirmation=createLargeDetailConfirmation();
   const archeryConfirmation=createArcheryConfirmation({getWindow:sender=>BrowserWindow.fromWebContents(sender),confirmLarge:largeDetailConfirmation.request});
   let bridge,wechat,mail,archery,quota,groupUsage,keyUsage,keyGroups,petQuota,subscriptions;
@@ -310,7 +312,7 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
       for(const item of [quota,groupUsage,keyUsage,keyGroups])item?.setModuleEnabled(enabled);
       if(enabled)petQuota?.setModuleEnabled(true);
     }else if(id==='archery'){
-      if(!enabled){archeryConfirmation.cancel();largeDetailConfirmation.cancel();}
+      if(!enabled){gitlabReviews.clear();archeryConfirmation.cancel();largeDetailConfirmation.cancel();}
       archery?.setModuleEnabled(enabled);
     }
     else if(id==='wechat')wechat?.setModuleEnabled(enabled);
@@ -472,14 +474,18 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
   });
   // Archery 仅向小屋主框架开放，逐笔审批由主进程发起应用内确认。
   ipcMain.handle('archery',async(event,name,value)=>{
-    if(!windows.isPanel(event.sender)||event.senderFrame!==event.sender.mainFrame)throw new Error('仅允许在小屋查看 Archery');
-    if(!archery)return {error:'Archery 接入正在初始化'};
+    if(!windows.isPanel(event.sender)||event.senderFrame!==event.sender.mainFrame)throw new Error('仅允许在小屋查看工单列表');
+    if(!archery)return {error:'工单列表正在初始化'};
     if(name==='connection')return {value:archeryConnection.snapshot()};
     // 回复只接受原小屋页面的一次性令牌，重复、过期或其他窗口的回复均不生效。
     if(name==='confirm-approval')return {value:archeryConfirmation.reply(event.sender,value)};
     if(name==='confirm-large-detail')return {value:largeDetailConfirmation.reply(event.sender,value)};
-    if(!modules.enabled('archery')&&name!=='snapshot')return {error:'Archery 已关闭，请先开启'};
+    if(!modules.enabled('archery')&&name!=='snapshot')return {error:'工单列表已关闭，请先开启'};
     try{
+      if(name==='gitlab-reviews')return {value:await gitlabReviews.list(value)};
+      if(name==='gitlab-detail')return {value:await gitlabReviews.detail(value)};
+      if(name==='gitlab-open')return {value:await gitlabReviews.open(value)};
+      if(name==='gitlab-approve')return {value:await gitlabReviews.approve(value,item=>archeryConfirmation.request(event.sender,item,{operation:name}))};
       if(name==='approval-detail')return {value:await archeryConfirmation.detail(event.sender,value)};
       if(name==='open-config'){
         const file=archeryConnection.snapshot().configFile;
@@ -489,12 +495,12 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
         return {value:true};
       }
       if(name==='choose-config'){
-        const chosen=await dialog.showOpenDialog({title:'选择MCP配置文件',defaultPath:archeryConnection.snapshot().configFile,properties:['openFile'],filters:[{name:'TOML 配置',extensions:['toml']}]});
+        const chosen=await dialog.showOpenDialog({title:'选择工单列表配置文件',defaultPath:archeryConnection.snapshot().configFile,properties:['openFile'],filters:[{name:'TOML 配置',extensions:['toml']}]});
         return {value:chosen.canceled?null:chosen.filePaths[0]||null};
       }
       if(name==='save-config'){
         if(archery.snapshot().busy)throw Error('正在处理工单，请完成当前操作后切换配置。');
-        const connection=archeryConnection.save(value);
+        const connection=archeryConnection.save(value);gitlabReviews.clear();
         // 当前没有在途请求，刷新时重新读取配置并丢弃旧账号连接。
         await archery.action('refresh');
         return {value:connection};

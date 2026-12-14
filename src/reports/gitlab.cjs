@@ -6,16 +6,21 @@ const safe=message=>Object.assign(Error(message),{reportSafe:true});
 function positive(value,label){if(!Number.isSafeInteger(value)||value<1)throw safe('无效的 GitLab '+label);return value;}
 function createGitlabClient({url,token,fetchImpl=fetch,signal}={}){
   const base=gitlabUrl(url);if(typeof token!=='string'||!token.trim()||token.length>8192||/[\r\n]/.test(token))throw safe('请填写有效的 GitLab Token');
-  async function request(endpoint,query={}){
+  async function request(endpoint,query={},method='GET'){
     const target=new URL(base+'/api/v4/'+endpoint);for(const [key,value] of Object.entries(query))if(Array.isArray(value))for(const item of value)target.searchParams.append(key,String(item));else target.searchParams.set(key,String(value));
     try{
-      const response=await fetchImpl(target.href,{method:'GET',redirect:'error',credentials:'omit',cache:'no-store',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000),headers:{'PRIVATE-TOKEN':token,Accept:'application/json'}});
+      const response=await fetchImpl(target.href,{method,redirect:'error',credentials:'omit',cache:'no-store',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000),headers:{'PRIVATE-TOKEN':token,Accept:'application/json'}});
+      if(method==='POST'&&!response.ok){
+        if(response.status===409)throw safe('MR 已更新，请刷新后重新审查。');
+        if([401,403].includes(response.status))throw safe('GitLab 拒绝审批，请检查 Token 的 api 权限、审批资格及二次认证要求。');
+        throw safe('GitLab 审批请求未成功，请刷新核对结果。');
+      }
       if(!response.ok)throw safe(response.status===401||response.status===403?'GitLab 认证或读取权限不足，请检查 Token 的 read_api 权限':response.status===429?'GitLab 请求过于频繁，请稍后重试':'GitLab 读取失败，请检查地址、项目权限和网络');
       if(Number(response.headers.get('content-length'))>2*1024*1024)throw safe('GitLab 响应过大，请缩小查询范围');
       let bytes=0,raw='';const decoder=new TextDecoder();
       for await(const chunk of response.body){bytes+=chunk.length;if(bytes>2*1024*1024)throw safe('GitLab 响应过大，请缩小查询范围');raw+=decoder.decode(chunk,{stream:true});}raw+=decoder.decode();
       return {data:JSON.parse(raw),headers:response.headers};
-    }catch(error){if(error.reportSafe)throw error;if(signal?.aborted)throw safe('GitLab 操作已取消');throw safe('GitLab 读取失败，未修改已有记录，请检查网络、HTTPS 证书和站点地址');}
+    }catch(error){if(error.reportSafe)throw error;if(method==='POST')throw safe('审批结果未知，请先到 GitLab 核对，未自动重试。');if(signal?.aborted)throw safe('GitLab 操作已取消');throw safe('GitLab 读取失败，未修改已有记录，请检查网络、HTTPS 证书和站点地址');}
   }
   async function list(endpoint,query,limit=50){
     const page=positive(query.page??1,'页码');if(page>1000)throw safe('GitLab 查询页数过多，请使用搜索缩小范围');
@@ -27,6 +32,17 @@ function createGitlabClient({url,token,fetchImpl=fetch,signal}={}){
   return {
     async currentUser(){const {data}=await request('user');if(!data||!Number.isSafeInteger(data.id)||typeof data.username!=='string'||!data.username)throw safe('GitLab 返回的账号格式无效');
       const authors=[...new Set([data.email,data.public_email].filter(v=>typeof v==='string'&&/^[^\s,@]+@[^\s,@]+$/.test(v)))].join(',');return {username:data.username.slice(0,200),authors};},
+    openMergeRequests(page=1){return list('merge_requests',{scope:'all',state:'opened',order_by:'updated_at',sort:'desc',page},12);},
+    async approvals(projectId,iid){
+      positive(projectId,'项目');positive(iid,'MR');
+      return (await request(`projects/${projectId}/merge_requests/${iid}/approvals`)).data;
+    },
+    async approve(projectId,iid,sha){
+      positive(projectId,'项目');positive(iid,'MR');
+      if(!/^[0-9a-f]{40,64}$/.test(sha))throw safe('无效的 GitLab 提交版本');
+      const {data}=await request(`projects/${projectId}/merge_requests/${iid}/approve`,{sha},'POST');
+      if(data?.user_has_approved!==true)throw safe('无法确认审批结果，请刷新列表并核对 GitLab。');
+    },
     async groups({page=1,search=''}={}){const result=await list('groups',{page,search:String(search).slice(0,200),all_available:false,order_by:'name',sort:'asc'});
       result.items=result.items.map(group=>{if(!group||!Number.isSafeInteger(group.id)||group.id<1||typeof group.full_path!=='string'||!group.full_path)throw safe('GitLab 返回的分组格式无效');return {id:group.id,fullPath:group.full_path.slice(0,1000)};});return result;},
     async projects({groupId,page=1,search=''}={}){positive(groupId,'分组');const result=await list(`groups/${groupId}/projects`,{page,search:String(search).slice(0,200),include_subgroups:true,with_shared:false,simple:true,order_by:'name',sort:'asc'});

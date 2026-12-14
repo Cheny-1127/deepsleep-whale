@@ -1,5 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+const {parse}=require('smol-toml');
+const {gitlabUrl}=require('../reports/model.cjs');
 const {readArcheryConfig}=require('../channels/archery-mcp.cjs');
 // 仅保存全局配置文件路径；每次操作重新读取，账号、密码和启动命令不进入界面或本机设置。
 function createArcheryConnection({dataDir,home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex'),readConfig=readArcheryConfig}={}){
@@ -14,6 +16,21 @@ function createArcheryConnection({dataDir,home=process.env.CODEX_HOME||path.join
   // 来源损坏时停止连接，避免静默回退默认目录而连接到另一个 Archery 账号。
   }catch{loadError='Archery 配置来源无法读取，请重新选择并保存配置文件。';}
   function read(){if(loadError)throw Error(loadError);return readConfig({configFile});}
+  // GitLab 凭据独立于 MCP 子进程环境和工作报告，解析错误不向页面传递 TOML 原文。
+  function readGitlab(){
+    if(loadError)throw Error(loadError);
+    let config;
+    try{
+      const info=fs.statSync(configFile);
+      if(!info.isFile()||info.size>1024*1024)throw Error();
+      if(process.platform!=='win32'&&(info.uid!==process.getuid()||(info.mode&0o077)))throw Error();
+      config=parse(fs.readFileSync(configFile,'utf8')).gitlab;
+    }catch{throw Error('无法读取工单列表配置，请检查 TOML 格式和文件权限（仅本人可读写）。');}
+    const {url,username,api_key:token}=config||{};
+    if(typeof username!=='string'||!username.trim()||typeof token!=='string'||!/^\S{1,8192}$/.test(token))
+      throw Error('请在工单列表配置文件的 [gitlab] 中填写 url、username 和 api_key。');
+    return {url:gitlabUrl(url),username:username.trim(),token};
+  }
   function snapshot(){
     let config,error=loadError;
     if(!error)try{config=read();}catch(cause){error=cause.archeryConfig?cause.message:'无法读取 Archery 配置，请检查文件。';}
@@ -29,6 +46,6 @@ function createArcheryConnection({dataDir,home=process.env.CODEX_HOME||path.join
     }catch{throw Error('配置路径保存失败，原配置保留。');}
     configFile=value;loadError='';return snapshot();
   }
-  return {read,snapshot,save};
+  return {read,readGitlab,snapshot,save};
 }
 module.exports={createArcheryConnection};
