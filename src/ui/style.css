@@ -335,8 +335,8 @@ button.archery-message:focus-visible{outline:2px solid var(--ui-accent);outline-
 #archery-gitlab-refresh{margin-left:auto}
 #archery-gitlab-count:not(:empty){display:inline-block;padding:1px 6px;border-radius:12px;font-size:11px;background:var(--ui-surface);font-variant-numeric:tabular-nums}
 .mr-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:8px 0}
-.mr-toolbar [aria-pressed]{padding:var(--ui-control-padding);border-radius:var(--ui-radius-control);font-size:var(--ui-font-control);color:var(--ui-text-muted)}
-.mr-toolbar [aria-pressed=true],.mr-row:has(.mr-select:checked){background:var(--ui-selected);color:var(--ui-accent)}
+.mr-toolbar #archery-gitlab-status{margin:0;flex:1;min-width:160px}
+.mr-row:has(.mr-select:checked){background:var(--ui-selected);color:var(--ui-accent)}
 #archery-gitlab-send{margin-left:auto}
 .mr-row input.mr-select{justify-self:center;width:18px;height:18px;min-height:0;accent-color:var(--ui-accent);cursor:pointer}
 #archery-gitlab{container-type:inline-size;--mr-cols:minmax(0,1.4fr) minmax(0,2.4fr) minmax(0,1fr) minmax(76px,.85fr);--mr-action:84px}

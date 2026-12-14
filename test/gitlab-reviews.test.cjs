@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
 const {createGitlabReviews}=require('../src/channels/gitlab-reviews.cjs');
-const mr={project_id:9,iid:1,sha:'a'.repeat(40),state:'opened',references:{full:'team/code!1'},source_branch:'feat',target_branch:'main',title:'新功能',reviewers:[]};
+const mr={author:{username:'other'},project_id:9,iid:1,sha:'a'.repeat(40),state:'opened',references:{full:'team/code!1'},source_branch:'feat',target_branch:'main',title:'新功能',reviewers:[]};
 function fixture(){
   const saved={url:'https://example.test/gitlab',token:'test-only-secret',username:'cy'};
   const f={saved,posts:[],detail:mr,allowed:true,opened:[]};
@@ -12,7 +12,7 @@ function fixture(){
     if(path.endsWith('/user'))return reply({id:2,username:'cy'});
     if(path.endsWith('/merge_requests')){
       f.query=url.searchParams;
-      return reply([f.listItem||mr,{...mr,iid:2},{...mr,iid:3},{...mr,iid:4}]);
+      return reply(f.listItems||[f.listItem||mr,{...mr,iid:2},{...mr,iid:3},{...mr,iid:4}]);
     }
     if(path.endsWith('/approvals')){
       if(path.endsWith('/4/approvals'))return new Response('',{status:403});
@@ -84,17 +84,20 @@ test('own requests send one card for the confirmed selection and block stale or 
     if(options.method==='POST'){posts.push({raw,...options});return Response.json({code:0});}
     const url=new URL(raw);
     if(url.pathname.endsWith('/user'))return Response.json({id:1,username:'cy'});
-    if(url.pathname.endsWith('/merge_requests'))return Response.json(url.searchParams.get('scope')==='created_by_me'?items:[]);
+    if(url.pathname.endsWith('/merge_requests'))return Response.json(url.searchParams.get('scope')==='all'?items:[]);
+    if(url.pathname.endsWith('/approvals'))return Response.json({approved:url.pathname.endsWith('/3/approvals')||items[1].approved===true,user_can_approve:false,user_has_approved:false});
     return Response.json(items[Number(url.pathname.split('/').pop())-1]);
   }});
-  const result=await api.list(1,true),keys=result.items.map(item=>item.key);
+  const result=await api.list(1),keys=result.items.map(item=>item.key);
   assert.equal(keys.length,2);assert.ok(!JSON.stringify(result).includes('fixture-secret'));
-  await assert.rejects(api.approve(keys[0],()=>true),/可审批/);
+  await assert.rejects(api.approve(keys[0],()=>true),/不能审批自己/);
   await assert.rejects(api.requestReview([keys[0],keys[0]],()=>true),/请选择/);
   assert.equal(await api.requestReview(keys,()=>false),false);
   items[1].state='closed';
   await assert.rejects(api.requestReview(keys,()=>true),/关闭/);
-  items[1].state='opened';
+  items[1].state='opened';items[1].approved=true;
+  await assert.rejects(api.requestReview(keys,()=>true),/已通过审批/);
+  items[1].approved=false;
   assert.equal(posts.length,0);
   assert.equal(await api.requestReview(keys,rows=>rows.length===2),true);
   await assert.rejects(api.requestReview(keys,()=>true),/核实/);
@@ -102,4 +105,20 @@ test('own requests send one card for the confirmed selection and block stale or 
   const {card}=JSON.parse(posts[0].body);
   assert.deepEqual(card.elements.filter(el=>el.text?.content.startsWith('[查看 MR]')).map(el=>el.text.content),
     [1,2].map(iid=>`[查看 MR](https://example.test/team/code/-/merge_requests/${iid})`));
+});
+
+test('mixed list separates owners from approvers even when GitLab permits self approval',async()=>{
+  const f=fixture();
+  f.listItems=[{...mr,iid:5,author:{username:'cy'}},mr];
+  const {items}=await f.api.list();
+  assert.deepEqual(items.map(row=>[row.iid,row.mine]),[[5,true],[1,false]]);
+  await assert.rejects(f.api.approve(items[0].key,()=>true),/不能审批自己/);
+  await assert.rejects(f.api.requestReview(items.map(row=>row.key),()=>true),/只能请求审核自己/);
+  f.detail={...mr,author:{username:'cy'}};
+  await assert.rejects(f.api.approve(items[1].key,()=>true),/刷新/);
+  assert.equal(f.posts.length,0);
+  f.allowed=false;
+  assert.deepEqual((await f.api.list()).items.map(row=>row.iid),[5]);
+  f.listItems=[{...mr,author:null}];
+  assert.equal((await f.api.list()).failed,1);
 });

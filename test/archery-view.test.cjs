@@ -337,11 +337,9 @@ test('GitLab only highlights confirmed conflict-free rows in green',async()=>{
 });
 
 test('own MR selection previews one or multiple requests and refresh clears selection',async()=>{
-  const f=fixture(),items=[1,2].map(iid=>({key:'k'+iid,iid,project:'team/app',username:'cy',title:'修改'+iid,source:'feat',target:'main'}));
+  const f=fixture(),items=[1,2].map(iid=>({key:'k'+iid,mine:true,iid,project:'team/app',username:'cy',title:'修改'+iid,source:'feat',target:'main'}));
   f.get('gitlab').hidden=true;f.set({items});
   f.get('to-gitlab').click();await tick();
-  f.get('gitlab-mine').click();await tick();
-  assert.ok(f.calls.some(c=>c.name==='gitlab-mine'));
   const send=f.get('gitlab-send');
   assert.ok(send.disabled);
   const boxes=f.get('gitlab-list').children.map(row=>{
@@ -366,4 +364,20 @@ test('own MR selection previews one or multiple requests and refresh clears sele
   const box=f.get('gitlab-list').children[0].children[1];
   box.checked=true;box.handlers.change();assert.equal(send.disabled,false);
   f.get('gitlab-refresh').click();await tick();assert.ok(send.disabled);
+});
+
+test('one pending list keeps other approvals visible when selecting my MRs',async()=>{
+  const f=fixture(),items=[true,false].map((mine,i)=>({mine,key:'row'+i,iid:i+1,project:'team/app',title:'修改',target:'main'}));
+  f.get('gitlab').hidden=true;f.set({items});
+  f.get('to-gitlab').click();await tick();
+  assert.equal(f.calls.at(-1).name,'gitlab-reviews');
+  const [own,other]=f.get('gitlab-list').children;
+  assert.equal(own.children[1].type,'checkbox');
+  assert.ok(!own.children[1].checked&&f.get('gitlab-send').disabled);
+  assert.equal(other.children[1].textContent,'审批通过');
+  own.children[1].checked=true;own.children[1].handlers.change();
+  assert.equal(f.get('gitlab-send').disabled,false);
+  assert.deepEqual(f.get('gitlab-list').children,[own,other]);
+  assert.equal(f.get('gitlab-eligible'),undefined);
+  assert.equal(f.get('gitlab-mine'),undefined);
 });

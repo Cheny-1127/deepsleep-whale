@@ -319,21 +319,11 @@ export function createArcheryView() {
       }
     }
   });
-  let reviewPage=1,reviewBusy=false,mine=false;
+  let reviewPage=1,reviewBusy=false;
   const selected=new Map(),send=$('gitlab-send');
   function updateSelection(){
     send.disabled=reviewBusy||!selected.size;
     send.textContent=`请求审核（${selected.size}）`;
-  }
-  for(const mode of ['eligible','mine']){
-    $('gitlab-'+mode).addEventListener('click',()=>{
-      if(reviewBusy||mine===(mode==='mine'))return;
-      mine=!mine;
-      $('gitlab-mine').setAttribute('aria-pressed',String(mine));
-      $('gitlab-eligible').setAttribute('aria-pressed',String(!mine));
-      send.hidden=!mine;
-      void loadReviews(1);
-    });
   }
   send.addEventListener('click',async()=>{
     if(reviewBusy||!selected.size)return;
@@ -403,7 +393,7 @@ export function createArcheryView() {
       event.preventDefault();reviewError(null);
       try{await invoke('gitlab-open',item.key);}catch(error){reviewError(error);}
     });
-    if(mine){
+    if(item.mine){
       const box=reviewNode('input','mr-select');
       box.type='checkbox';box.setAttribute('aria-label',`选择 ${item.project} !${item.iid} ${item.title}`);
       box.addEventListener('change',()=>{
@@ -416,7 +406,7 @@ export function createArcheryView() {
     approve.addEventListener('click',async()=>{
       if(reviewBusy)return;
       reviewBusy=true;reviewError(null);
-      const controls=[$('gitlab-refresh'),...$('gitlab').querySelectorAll('button:enabled')];
+      const controls=[$('gitlab-refresh'),...$('gitlab').querySelectorAll('button:enabled,input:enabled')];
       for(const control of controls)control.disabled=true;
       $('gitlab-feedback').textContent='';
       try{
@@ -441,13 +431,12 @@ export function createArcheryView() {
     $('gitlab-status').textContent='正在读取 GitLab 合并请求…';
     $('gitlab-list').replaceChildren();$('gitlab-count').textContent=$('gitlab-page').textContent='';
     try{
-      const result=await invoke(mine?'gitlab-mine':'gitlab-reviews',page);
+      const result=await invoke('gitlab-reviews',page);
       reviewPage=result.page;
       $('gitlab-list').replaceChildren(...result.items.map(reviewRow));
       $('gitlab-heading').hidden=!result.items.length;
-      $('gitlab-status').textContent=result.failed?`本页有 ${result.failed} 条无法核实。`:mine?
-        (result.items.length?'勾选本页 MR，确认后发送一张飞书卡片。翻页或刷新会清空选择。':'暂无我发起的开放 MR。'):
-        result.items.length?'':'本页暂无可审批的 MR。';
+      const hint=result.items.some(item=>item.mine)?'勾选自己发起的 MR，可向飞书群请求审核。':'';
+      $('gitlab-status').textContent=result.failed?`本页有 ${result.failed} 条无法核实。`:result.items.length?hint:'本页暂无待审批的 MR。';
       $('gitlab-count').textContent=String(result.items.length);
       $('gitlab-page').textContent=`来源第 ${reviewPage} 页${result.hasMore?' · 还有下一页':''}`;
       $('gitlab-previous').disabled=reviewPage<=1;$('gitlab-next').disabled=!result.hasMore;
