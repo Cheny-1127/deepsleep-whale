@@ -53,7 +53,7 @@
 <div class="section-heading"><h2>待处理</h2>
 <div class="ui-tabs" role="tablist" aria-label="待处理类型">
 <button type="button" role="tab" id="archery-to-orders" aria-selected="true" aria-controls="archery-orders">数据工单</button>
-<button type="button" role="tab" id="archery-to-gitlab" aria-selected="false" aria-controls="archery-gitlab" tabindex="-1">GitLab MR <span id="archery-gitlab-count" title="本页可审批数量"></span></button>
+<button type="button" role="tab" id="archery-to-gitlab" aria-selected="false" aria-controls="archery-gitlab" tabindex="-1">GitLab MR <span id="archery-gitlab-count" title="本页 MR 数量"></span></button>
 </div>
 <span id="archery-count" class="tag">本页 0 条</span><button class="outline" id="archery-refresh" type="button">立即刷新</button>
 <button class="outline" id="archery-gitlab-refresh" type="button" hidden>刷新</button></div>
@@ -63,6 +63,11 @@
 <div class="archery-pagination"><button class="outline" id="archery-previous" type="button" disabled>上一页</button><p id="archery-pagination" class="wechat-hint">来源第 1 页</p><button class="outline" id="archery-next" type="button" disabled>下一页</button></div>
 </section>
 <section id="archery-gitlab" role="tabpanel" aria-labelledby="archery-to-gitlab" hidden>
+<div class="mr-toolbar">
+<button type="button" id="archery-gitlab-eligible" aria-pressed="true">可审批</button>
+<button type="button" id="archery-gitlab-mine" aria-pressed="false">我发起的</button>
+<button type="button" class="primary" id="archery-gitlab-send" hidden disabled>请求审核（0）</button>
+</div>
 <p class="wechat-hint" id="archery-gitlab-status" role="status"></p>
 <p class="ui-alert" id="archery-gitlab-error" role="alert" hidden></p>
 <p class="wechat-hint" id="archery-gitlab-feedback" role="status"></p>

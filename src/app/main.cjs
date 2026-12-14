@@ -483,6 +483,8 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
     if(!modules.enabled('archery')&&name!=='snapshot')return {error:'工单列表已关闭，请先开启'};
     try{
       if(name==='gitlab-reviews')return {value:await gitlabReviews.list(value)};
+      if(name==='gitlab-mine')return {value:await gitlabReviews.list(value,true)};
+      if(name==='gitlab-request')return {value:await gitlabReviews.requestReview(value,items=>archeryConfirmation.request(event.sender,items,{operation:name}))};
       if(name==='gitlab-detail')return {value:await gitlabReviews.detail(value)};
       if(name==='gitlab-open')return {value:await gitlabReviews.open(value)};
       if(name==='gitlab-approve')return {value:await gitlabReviews.approve(value,item=>archeryConfirmation.request(event.sender,item,{operation:name}))};

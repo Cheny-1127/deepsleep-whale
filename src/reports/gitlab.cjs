@@ -32,7 +32,7 @@ function createGitlabClient({url,token,fetchImpl=fetch,signal}={}){
   return {
     async currentUser(){const {data}=await request('user');if(!data||!Number.isSafeInteger(data.id)||typeof data.username!=='string'||!data.username)throw safe('GitLab 返回的账号格式无效');
       const authors=[...new Set([data.email,data.public_email].filter(v=>typeof v==='string'&&/^[^\s,@]+@[^\s,@]+$/.test(v)))].join(',');return {username:data.username.slice(0,200),authors};},
-    openMergeRequests(page=1){return list('merge_requests',{scope:'all',state:'opened',order_by:'updated_at',sort:'desc',page},12);},
+    openMergeRequests(page=1,mine=false){return list('merge_requests',{scope:mine?'created_by_me':'all',state:'opened',order_by:'updated_at',sort:'desc',page},12);},
     async approvals(projectId,iid){
       positive(projectId,'项目');positive(iid,'MR');
       return (await request(`projects/${projectId}/merge_requests/${iid}/approvals`)).data;

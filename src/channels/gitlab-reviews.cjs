@@ -1,4 +1,5 @@
 'use strict';
+const {reviewCard,sendReview}=require('./feishu-review.cjs');
 const {randomUUID}=require('node:crypto');
 const {createGitlabClient,gitlabUrl}=require('../reports/gitlab.cjs');
 
@@ -22,14 +23,14 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl}){
     if(!item||saved.url!==item.host||saved.username!==item.username)throw Error('列表或账号已更新，请刷新后重试。');
     return {item,saved};
   }
-  async function list(page=1){
+  async function list(page=1,mine=false){
     if(busy)throw Error('正在处理 GitLab 请求，请稍后重试。');
     busy=true;clear();
     const stamp=generation;
     try{
       const saved=readConnection(),client=createGitlabClient({...saved,fetchImpl});
       if((await client.currentUser()).username!==saved.username)throw Error('GitLab 登录账号与配置不一致，请检查连接后刷新。');
-      const result=await client.openMergeRequests(page),items=[];
+      const result=await client.openMergeRequests(page,mine),items=[];
       let failed=0;
       // 按来源页限制请求量，同时最多检查三笔。单笔无权读取时不把整页误报为空。
       for(let i=0;i<result.items.length;i+=3){
@@ -37,11 +38,12 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl}){
         const batch=await Promise.allSettled(result.items.slice(i,i+3).map(async mr=>{
           const {project_id:projectId,iid,sha,title,source_branch:source,target_branch:target}=mr;
           if(mr.state!=='opened'||typeof title!=='string'||typeof source!=='string'||typeof target!=='string'||!/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(sha))throw Error();
-          if(!eligible(await client.approvals(projectId,iid)))return null;
+          if(!Number.isSafeInteger(projectId)||projectId<1||!Number.isSafeInteger(iid)||iid<1)throw Error();
+          if(mine?mr.author?.username!==saved.username:!eligible(await client.approvals(projectId,iid)))return null;
           const project=mr.references?.full?.split('!')[0];
           if(!project?.includes('/')||project.split('/').some(part=>!/^[-a-zA-Z0-9_.]+$/.test(part)||part==='.'||part==='..'))throw Error();
           const webUrl=gitlabUrl(saved.url)+'/'+project+'/-/merge_requests/'+iid;
-          return {key:randomUUID(),webUrl,host:saved.url,username:saved.username,project,projectId,iid,sha,title,source,target,author:mr.author?.username||'—',draft:Boolean(mr.draft),conflict:conflictStatus(mr)};
+          return {key:randomUUID(),mine,webUrl,host:saved.url,username:saved.username,project,projectId,iid,sha,title,source,target,author:mr.author?.username||'—',draft:Boolean(mr.draft),conflict:conflictStatus(mr)};
         }));
         for(const row of batch){
           if(row.status==='rejected')failed++;
@@ -77,6 +79,7 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl}){
     busy=true;
     try{
       const {item}=current(key);
+      if(item.mine)throw Error('请从可审批列表操作。');
       const warned=item.conflict===true;
       if(!await confirm(item))return false;
       const {saved}=current(key),client=createGitlabClient({...saved,fetchImpl});
@@ -96,6 +99,38 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl}){
       return true;
     }finally{busy=false;}
   }
-  return {list,detail,open,approve,clear};
+  async function requestReview(keys,confirm){
+    if(busy)throw Error('正在处理 GitLab 请求，请稍后重试。');
+    if(!Array.isArray(keys)||!keys.length||keys.length>12||new Set(keys).size!==keys.length)throw Error('请选择当前页的 MR。');
+    busy=true;
+    try{
+      const {saved}=current(keys[0]),items=keys.map(key=>current(key).item);
+      if(items.some(item=>!item.mine))throw Error('只能请求审核自己发起的 MR。');
+      if(items.some(item=>item.requested))throw Error('请先核实群消息，刷新后再操作。');
+      const bot=saved.feishu;
+      if(!bot?.webhook||!bot.secret)throw Error('请在 [gitlab.feishu] 中配置 webhook 和 secret。');
+      const card=reviewCard(items);
+      if(Buffer.byteLength(JSON.stringify(card))>19000)throw Error('卡片内容过长，请减少所选 MR。');
+      if(!await confirm(items))return false;
+      const client=createGitlabClient({...saved,fetchImpl});
+      if((await client.currentUser()).username!==saved.username)throw Error('GitLab 账号已变化，请重新连接。');
+      for(let i=0;i<items.length;i+=3){
+        current(keys[i]);
+        await Promise.all(items.slice(i,i+3).map(async item=>{
+          const mr=await checkedMergeRequest(client,item);
+          if(mr.author?.username!==saved.username||Boolean(mr.draft)!==item.draft||mr.references?.full!==item.project+'!'+item.iid)
+            throw Error('MR 信息已变化，请刷新后重试。');
+        }));
+      }
+      const latest=current(keys[0]).saved;
+      if(latest.token!==saved.token||latest.feishu?.webhook!==bot.webhook||latest.feishu?.secret!==bot.secret)
+        throw Error('连接配置已变化，请刷新后重试。');
+      // 发送前消费选择，响应丢失时也不能直接重发。
+      for(const item of items)item.requested=true;
+      await sendReview(bot,card,fetchImpl);
+      return true;
+    }finally{busy=false;}
+  }
+  return {list,detail,open,approve,requestReview,clear};
 }
 module.exports={createGitlabReviews};

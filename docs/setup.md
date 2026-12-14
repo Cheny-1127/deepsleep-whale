@@ -176,7 +176,13 @@ Cursor 通过已登录的 CLI，以 Ask 模式执行只读排查，不复用 Cur
 url = "https://gitlab.example.com"
 username = "your-username"
 api_key = "your-personal-access-token"
+
+[gitlab.feishu]
+webhook = "https://open.feishu.cn/open-apis/bot/v2/hook/your-id"
+secret = "your-signing-secret"
 ```
+
+在「工单列表 → GitLab MR → 我发起的」勾选同一页的一个或多个开放 MR，点击「请求审核」并确认。机器人向绑定的飞书群发送一张卡片，每条附项目、编号、标题、分支和 GitLab 链接。每页最多 12 条，翻页或刷新清空选择。发送不会修改 GitLab 审核人或审批状态。若结果未知，请先核对群消息再刷新。仅使用「可审批」时可省略机器人配置。
 
 桌宠读取所选全局配置中的 `mcp_servers.archery`，只支持本地 stdio 启动方式。`command` 必须是可执行程序的绝对路径；如果提供 `cwd`，也须为绝对路径。不会从项目局部配置或远程 MCP URL 读取此连接。
 

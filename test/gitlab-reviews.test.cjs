@@ -75,3 +75,31 @@ test('a different authenticated GitLab user cannot load the configured review qu
   await assert.rejects(f.api.list(),/账号与配置不一致/);
   assert.equal(f.query,undefined);assert.equal(f.posts.length,0);
 });
+
+test('own requests send one card for the confirmed selection and block stale or duplicate sends',async()=>{
+  const saved={url:'https://example.test',username:'cy',token:'token',feishu:{webhook:'https://open.feishu.cn/open-apis/bot/v2/hook/fixture',secret:'fixture-secret'}};
+  const items=[1,2,3].map(iid=>({...mr,iid,references:{full:'team/code!'+iid},author:{username:iid===3?'other':'cy'}}));
+  const posts=[];
+  const api=createGitlabReviews({readConnection:()=>structuredClone(saved),fetchImpl:async(raw,options)=>{
+    if(options.method==='POST'){posts.push({raw,...options});return Response.json({code:0});}
+    const url=new URL(raw);
+    if(url.pathname.endsWith('/user'))return Response.json({id:1,username:'cy'});
+    if(url.pathname.endsWith('/merge_requests'))return Response.json(url.searchParams.get('scope')==='created_by_me'?items:[]);
+    return Response.json(items[Number(url.pathname.split('/').pop())-1]);
+  }});
+  const result=await api.list(1,true),keys=result.items.map(item=>item.key);
+  assert.equal(keys.length,2);assert.ok(!JSON.stringify(result).includes('fixture-secret'));
+  await assert.rejects(api.approve(keys[0],()=>true),/可审批/);
+  await assert.rejects(api.requestReview([keys[0],keys[0]],()=>true),/请选择/);
+  assert.equal(await api.requestReview(keys,()=>false),false);
+  items[1].state='closed';
+  await assert.rejects(api.requestReview(keys,()=>true),/关闭/);
+  items[1].state='opened';
+  assert.equal(posts.length,0);
+  assert.equal(await api.requestReview(keys,rows=>rows.length===2),true);
+  await assert.rejects(api.requestReview(keys,()=>true),/核实/);
+  assert.equal(posts.length,1);assert.equal(posts[0].raw,saved.feishu.webhook);
+  const {card}=JSON.parse(posts[0].body);
+  assert.deepEqual(card.elements.filter(el=>el.text?.content.startsWith('[查看 MR]')).map(el=>el.text.content),
+    [1,2].map(iid=>`[查看 MR](https://example.test/team/code/-/merge_requests/${iid})`));
+});

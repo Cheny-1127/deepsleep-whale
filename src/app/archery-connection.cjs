@@ -29,7 +29,7 @@ function createArcheryConnection({dataDir,home=process.env.CODEX_HOME||path.join
     const {url,username,api_key:token}=config||{};
     if(typeof username!=='string'||!username.trim()||typeof token!=='string'||!/^\S{1,8192}$/.test(token))
       throw Error('请在工单列表配置文件的 [gitlab] 中填写 url、username 和 api_key。');
-    return {url:gitlabUrl(url),username:username.trim(),token};
+    return {url:gitlabUrl(url),username:username.trim(),token,...(config.feishu?{feishu:config.feishu}:{})};
   }
   function snapshot(){
     let config,error=loadError;

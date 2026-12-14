@@ -335,3 +335,35 @@ test('GitLab only highlights confirmed conflict-free rows in green',async()=>{
   assert.doesNotMatch(unknown.className,/mr-clear|mr-conflict/);
   assert.equal(unknown.children[0].children[1].children[0].textContent,'未知');
 });
+
+test('own MR selection previews one or multiple requests and refresh clears selection',async()=>{
+  const f=fixture(),items=[1,2].map(iid=>({key:'k'+iid,iid,project:'team/app',username:'cy',title:'修改'+iid,source:'feat',target:'main'}));
+  f.get('gitlab').hidden=true;f.set({items});
+  f.get('to-gitlab').click();await tick();
+  f.get('gitlab-mine').click();await tick();
+  assert.ok(f.calls.some(c=>c.name==='gitlab-mine'));
+  const send=f.get('gitlab-send');
+  assert.ok(send.disabled);
+  const boxes=f.get('gitlab-list').children.map(row=>{
+    const box=row.children[1];assert.equal(box.type,'checkbox');
+    box.replaceWith=node=>row.children[1]=node;return box;
+  });
+  f.get('gitlab').querySelectorAll=()=>[send,...boxes];
+  boxes[0].checked=true;boxes[0].handlers.change();
+  assert.equal(send.textContent,'请求审核（1）');
+  await f.confirmation({operation:'gitlab-request',item:items.slice(0,1),token:'cancel'});
+  assert.equal(f.calls.at(-1).value.confirmed,false);
+  assert.match(f.confirmations.at(-1).title,/1 条 MR/);
+  boxes[1].checked=true;boxes[1].handlers.change();
+  assert.equal(send.textContent,'请求审核（2）');
+  f.setConfirmed(true);
+  await f.confirmation({operation:'gitlab-request',item:items,token:'send'});
+  assert.match(f.confirmations.at(-1).message,/修改1[\s\S]*修改2/);
+  send.click();await tick();
+  assert.deepEqual([...f.calls.find(c=>c.name==='gitlab-request').value],['k1','k2']);
+  assert.ok(send.disabled);assert.match(f.get('gitlab-feedback').textContent,/1 张卡片，包含 2 条/);
+  f.get('gitlab-refresh').click();await tick();
+  const box=f.get('gitlab-list').children[0].children[1];
+  box.checked=true;box.handlers.change();assert.equal(send.disabled,false);
+  f.get('gitlab-refresh').click();await tick();assert.ok(send.disabled);
+});
