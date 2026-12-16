@@ -2,7 +2,6 @@
 const {createHmac}=require('node:crypto');
 
 const plain=content=>({tag:'plain_text',content});
-const note=content=>({tag:'note',elements:[plain(content)]});
 // 卡片没有客户端宽度信息，按窄屏估算。为末尾的三个点预留空间。
 const width=c=>/^[\x20-\x7e]$/.test(c)?1:2;
 const units=value=>Array.from(value).reduce((n,c)=>n+width(c),0);
@@ -16,29 +15,51 @@ function compact(value,limit){
   }
   return prefix.trimEnd()+'...';
 }
-function field(label,value){
-  return {tag:'note',elements:[{tag:'lark_md',content:`**${label}：**`},plain(value)]};
+// GitLab 字段中的标记按文字显示，避免插入额外的链接或群提醒。
+function cardText(value){
+  return value.replace(/[\\[\]<>*~`]/g,c=>String.fromCharCode(c.charCodeAt(0)+0xfee0));
 }
-function reviewCard(items){
-  const count=items.length>1?` · ${items.length} 条`:'';
-  const elements=[note(`GitLab   /   @${items[0].username} 请求审核${count}`)];
-  for(const item of items){
-    if(elements.length>1)elements.push({tag:'hr'});
-    const title=compact(item.title.replace(/\s+/g,' ').trim(),37);
+function field(label,value){
+  return {tag:'div',text:{tag:'lark_md',content:`**${label}：** ${cardText(value)}`}};
+}
+function reviewContacts(config){
+  if(config===undefined)return [];
+  const invalid=()=>Error('请在 [gitlab.feishu.reviewers] 中填写审核人姓名和有效的飞书用户 ID。');
+  if(!config||typeof config!=='object'||Array.isArray(config))throw invalid();
+  const entries=Object.entries(config);
+  if(!entries.length)throw invalid();
+  if(new Set(Object.values(config)).size!==entries.length)throw Error('飞书审核人 ID 重复，请检查配置。');
+  return entries.map(([name,id])=>{
+    if(!name.trim()||name!==name.trim()||/[\r\n]/.test(name)||typeof id!=='string'||!/^[a-zA-Z0-9_-]{1,128}$/.test(id)||/^all$/i.test(id))throw invalid();
+    return {name,id};
+  });
+}
+function reviewCard(items,reviewers=[]){
+  const header={template:'blue',title:plain('MR 审批请求')};
+  const elements=[];
+  for(const [index,item] of items.entries()){
+    if(index)elements.push({tag:'hr'});
+    const title=item.title.replace(/\s+/g,' ').trim();
     const id=` !${item.iid}${item.draft?' · 草稿':''}`;
     const suffix=item.target==='main'?'':` → ${compact(item.target,14)}`;
-    // 遇到标记语法时保留纯文本，避免把 MR 标题解释成链接或群提醒。
-    const text=/^[\p{L}\p{N} .…,，。:：、()（）!?！？+\/-]+$/u.test(title)
-      ?{tag:'lark_md',content:`**${title}**`}:plain(title);
+    const label=cardText(title);
     const url=item.webUrl.replace(/\(/g,'%28').replace(/\)/g,'%29');
+    const text={tag:'lark_md',content:`**[${label||'!'+item.iid}](${url})**`};
+    elements.push({tag:'div',text});
+    if(index===0){
+      elements.push(field('申请人',item.username));
+      if(reviewers.length){
+        const mentions=reviewers.map(({id})=>`<at id=${id}></at>`).join(' ');
+        elements.push({tag:'div',text:{tag:'lark_md',content:`**审核人：** ${mentions}`}});
+      }
+    }
     elements.push(
-      {tag:'div',text},
-      field('项目',compact(item.project,34-units(id))+id),
-      field('分支',compact(item.source,32-units(suffix))+suffix),
-      {tag:'div',text:{tag:'lark_md',content:`[查看 MR](${url})`}}
+      field('项目',compact(item.project.split('/').at(-1),44-units(id))+id),
+      field('分支',compact(item.source,44-units(suffix))+suffix),
+      {tag:'action',actions:[{tag:'button',type:'primary',text:plain('查看 MR'),url:item.webUrl}]}
     );
   }
-  return {config:{wide_screen_mode:true},elements};
+  return {config:{wide_screen_mode:true},header,elements};
 }
 
 async function sendReview({webhook,secret},card,fetchImpl=fetch){
@@ -57,4 +78,4 @@ async function sendReview({webhook,secret},card,fetchImpl=fetch){
   }catch{throw Error('飞书发送结果未知，请先到群里核实，未自动重试。');}
   if(code!==0)throw Error(`飞书拒绝了消息（错误码 ${code}），请检查机器人安全设置。`);
 }
-module.exports={sendReview,reviewCard};
+module.exports={sendReview,reviewCard,reviewContacts};

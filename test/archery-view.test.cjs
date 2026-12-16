@@ -28,7 +28,8 @@ function fixture() {
     if(name==='set-enabled')data={...data,enabled:value};return {value:data};
   }}};
   const source=fs.readFileSync(path.join(__dirname,'../src/ui/archery-view.mjs'),'utf8').replace(/^import .*;\n/gm,'').replace('export function','function');
-  vm.runInNewContext(source+'\ncreateArcheryView();',{window,document:{getElementById:id=>elements.get(id),createElement:tag=>Object.assign(new Element(),{tagName:tag})},Date,updateSidebarStatus:()=>{},confirmAction:async options=>{confirmations.push(options);return confirmImpl(options);},setInterval:fn=>timers.push(fn)});
+  const select=fs.readFileSync(path.join(__dirname,'../src/ui/select-view.mjs'),'utf8').replace('export function','function');
+  vm.runInNewContext(select+'\n'+source+'\ncreateArcheryView();',{window,document:{addEventListener(){},getElementById:id=>elements.get(id),createElement:tag=>Object.assign(new Element(),{tagName:tag})},Date,updateSidebarStatus:()=>{},confirmAction:async options=>{confirmations.push(options);return confirmImpl(options);},setInterval:fn=>timers.push(fn)});
   const get=id=>elements.get('archery-'+id);
   return {get,calls,timers,confirmations,confirmation:request=>onConfirmation(request),large:request=>onLarge(request),setConfirmed:value=>confirmed=value,setConfirm:fn=>confirmImpl=fn,set:value=>data={...data,...value,...(value.items?{items:value.items.map(item=>({status:'workflow_manreviewing',...item}))}:{})},setConnection:value=>connection={...connection,...value},setDetail:fn=>detail=fn,setHold:fn=>hold=fn,fail:()=>fail=true,async sync(){elements.get('nav-archery').click();await tick();}};
 }
@@ -380,4 +381,23 @@ test('one pending list keeps other approvals visible when selecting my MRs',asyn
   assert.deepEqual(f.get('gitlab-list').children,[own,other]);
   assert.equal(f.get('gitlab-eligible'),undefined);
   assert.equal(f.get('gitlab-mine'),undefined);
+});
+
+test('reviewer dropdown toggles multiple people and confirms in card order',async()=>{
+  const f=fixture(),items=[{key:'own',mine:true,project:'team/app',iid:1,title:'修改',source:'feat',target:'main'}];
+  const reviewers=['甲','乙'];
+  f.get('gitlab').hidden=true;f.set({items,reviewers});
+  f.get('to-gitlab').click();await tick();
+  const box=f.get('gitlab-list').children[0].children[1];
+  box.checked=true;box.handlers.change();
+  const options=f.get('reviewer-options'),send=f.get('gitlab-send');
+  assert.ok(send.disabled);
+  assert.equal(options.attributes['aria-multiselectable'],'true');
+  options.children[1].click();options.children[0].click();options.children[1].click();
+  assert.equal(f.get('reviewer-selected').textContent,'甲');
+  options.children[1].click();
+  assert.equal(send.disabled,false);
+  f.setConfirmed(true);
+  await f.confirmation({operation:'gitlab-request',item:items,reviewers,token:'send'});
+  assert.deepEqual([...f.calls.at(-1).value.reviewers],reviewers);
 });

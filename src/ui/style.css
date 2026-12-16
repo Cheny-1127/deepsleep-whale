@@ -330,14 +330,21 @@ button.archery-message:focus-visible{outline:2px solid var(--ui-accent);outline-
 .floating .pet-store-button:active{transform:scale(.92)}
 .floating .pet-store-button:focus-visible{outline:2px solid #8db2cc;outline-offset:2px}
 @media(prefers-reduced-motion:reduce){.floating .pet-store-button{transition:none}}
+.archery-time-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.archery-time-row .wechat-hint{margin:0}
+.archery-range{display:flex;align-items:center;gap:8px;margin-left:auto;font-size:var(--ui-font-small);color:var(--ui-text-muted)}
+.archery-range .ui-select{width:118px}
 .archery-pending>.section-heading{flex-wrap:wrap;gap:12px}
 .archery-pending .ui-tabs{margin:0;padding:0;border:0}
 #archery-gitlab-refresh{margin-left:auto}
 #archery-gitlab-count:not(:empty){display:inline-block;padding:1px 6px;border-radius:12px;font-size:11px;background:var(--ui-surface);font-variant-numeric:tabular-nums}
+#archery-gitlab-reviewers{margin-left:auto;width:144px}
+#archery-gitlab-reviewers .ui-select-menu{left:auto;right:0;min-width:180px}
+#archery-reviewer-config[hidden]{display:none}
 .mr-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:8px 0}
 .mr-toolbar #archery-gitlab-status{margin:0;flex:1;min-width:160px}
 .mr-row:has(.mr-select:checked){background:var(--ui-selected);color:var(--ui-accent)}
-#archery-gitlab-send{margin-left:auto}
+#archery-gitlab-send{white-space:nowrap}
 .mr-row input.mr-select{justify-self:center;width:18px;height:18px;min-height:0;accent-color:var(--ui-accent);cursor:pointer}
 #archery-gitlab{container-type:inline-size;--mr-cols:minmax(0,1.4fr) minmax(0,2.4fr) minmax(0,1fr) minmax(76px,.85fr);--mr-action:84px}
 #archery-gitlab p:empty{display:none}

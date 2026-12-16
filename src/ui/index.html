@@ -50,7 +50,7 @@
 <header><div><div class="eyebrow">YOUR PENDING ORDERS</div><h1 id="archery-heading">工单列表</h1><p class="subtitle">处理数据工单和 GitLab 合并请求。</p></div><button class="quota-refresh-toggle" id="archery-status" type="button" role="switch" aria-checked="true" aria-label="自动刷新">待连接</button></header>
 <section class="ui-card archery-connection-card"><details id="archery-connection-options"><summary>工单列表配置 <span id="archery-connection-state" class="tag">未配置</span></summary><form id="archery-connection-form"><label for="archery-config-file">全局配置文件</label><div class="archery-config-path"><input id="archery-config-file" type="text" placeholder="选择包含 Archery MCP 的 TOML 文件" required autocomplete="off" spellcheck="false"><button id="archery-choose-config" class="outline" type="button">选择文件</button></div><p class="wechat-hint">数据工单使用 Archery MCP，GitLab MR 使用同一文件中的 [gitlab] 配置。</p><div class="archery-config-actions"><button id="archery-save-config" class="primary" type="submit">保存并连接</button><button id="archery-open-config" class="outline" type="button">在文件夹中显示</button><button id="archery-default-config" class="text-button" type="button">使用默认路径</button></div><p id="archery-connection-feedback" class="wechat-hint" role="status"></p></form></details></section>
 <section class="ui-card wechat-card archery-pending">
-<div class="section-heading"><h2>待处理</h2>
+<div class="section-heading">
 <div class="ui-tabs" role="tablist" aria-label="待处理类型">
 <button type="button" role="tab" id="archery-to-orders" aria-selected="true" aria-controls="archery-orders">数据工单</button>
 <button type="button" role="tab" id="archery-to-gitlab" aria-selected="false" aria-controls="archery-gitlab" tabindex="-1">GitLab MR <span id="archery-gitlab-count" title="本页 MR 数量"></span></button>
@@ -58,13 +58,24 @@
 <span id="archery-count" class="tag">本页 0 条</span><button class="outline" id="archery-refresh" type="button">立即刷新</button>
 <button class="outline" id="archery-gitlab-refresh" type="button" hidden>刷新</button></div>
 <section id="archery-orders" role="tabpanel" aria-labelledby="archery-to-orders">
-<p id="archery-checked" class="wechat-hint">启动后自动读取，每 5 分钟刷新一次。</p><p class="wechat-hint">沿用 Archery MCP 的账号。点击工单记录展开 SQL 和执行结果，再次点击收起；审核与执行分别逐笔确认，审核通过不会自动执行。</p>
+<div class="archery-time-row"><p id="archery-checked" class="wechat-hint">启动后自动读取，每 5 分钟刷新一次。</p>
+<div class="archery-range"><span id="archery-range-label">提交时间</span>
+<details class="ui-select" id="archery-range-picker">
+<summary class="ui-select-trigger" id="archery-range-trigger" aria-labelledby="archery-range-label archery-range-selected"><span id="archery-range-selected">近 7 天</span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3 6 5 5 5-5" stroke="currentColor" stroke-width="1.5"/></svg></summary>
+<div class="ui-select-menu"><div class="ui-select-options" id="archery-range-options" role="listbox" aria-labelledby="archery-range-label"></div></div>
+</details></div></div><p class="wechat-hint">沿用 Archery MCP 的账号。点击工单记录展开 SQL 和执行结果，再次点击收起；审核与执行分别逐笔确认，审核通过不会自动执行。</p>
 <p class="ui-alert" id="archery-error" role="alert" hidden></p><p id="archery-feedback" role="status"></p><p id="archery-empty" class="wechat-hint">尚未取得待处理列表。</p><div id="archery-list"></div>
 <div class="archery-pagination"><button class="outline" id="archery-previous" type="button" disabled>上一页</button><p id="archery-pagination" class="wechat-hint">来源第 1 页</p><button class="outline" id="archery-next" type="button" disabled>下一页</button></div>
 </section>
 <section id="archery-gitlab" role="tabpanel" aria-labelledby="archery-to-gitlab" hidden>
 <div class="mr-toolbar">
 <p class="wechat-hint" id="archery-gitlab-status" role="status"></p>
+<details class="ui-select" id="archery-gitlab-reviewers">
+<summary class="ui-select-trigger" id="archery-reviewer-trigger" aria-label="选择审核人"><span id="archery-reviewer-selected">选择审核人</span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m3 6 5 5 5-5" stroke="currentColor" stroke-width="1.5"/></svg></summary>
+<div class="ui-select-menu">
+<div class="ui-select-options" role="listbox" aria-label="飞书审核人（可多选）" id="archery-reviewer-options"></div>
+<button type="button" class="ui-menu-item" id="archery-reviewer-config" hidden>配置审核人</button>
+</div></details>
 <button type="button" class="primary" id="archery-gitlab-send" disabled>请求审核（0）</button>
 </div>
 <p class="ui-alert" id="archery-gitlab-error" role="alert" hidden></p>

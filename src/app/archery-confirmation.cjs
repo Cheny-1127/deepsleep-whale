@@ -26,7 +26,7 @@ function createArcheryConfirmation({getWindow=()=>null,timeoutMs=5*60*1000,confi
       for(const event of ['hide','close'])listen(window,event);
       timer=setTimeout(cancel,timeoutMs);timer.unref?.();
       // 动作来自主进程已校验的调用；页面回复只消费令牌，审核令牌不能授权后续执行。
-      try{sender.send('archery-confirmation',{token,item,operation:['execute','reject','gitlab-approve','gitlab-request'].includes(preview.operation)?preview.operation:'approve',cachedDetail:preview.cachedDetail||null,canDetail:preview.canDetail===true});}catch{finish(false);}
+      try{sender.send('archery-confirmation',{token,item,reviewers:preview.reviewers,operation:['execute','reject','gitlab-approve','gitlab-request'].includes(preview.operation)?preview.operation:'approve',cachedDetail:preview.cachedDetail||null,canDetail:preview.canDetail===true});}catch{finish(false);}
     });
   }
   function reply(sender,value) {
@@ -36,6 +36,11 @@ function createArcheryConfirmation({getWindow=()=>null,timeoutMs=5*60*1000,confi
     if(value.confirmed&&pending.preview.operation==='reject'){
       if(typeof value.remark!=='string'||!value.remark.trim()||value.remark.trim().length>1000)return false;
       pending.finish({confirmed:true,remark:value.remark.trim()});
+    }else if(value.confirmed&&pending.preview.operation==='gitlab-request'&&pending.preview.reviewers?.length){
+      const names=value.reviewers;
+      if(!Array.isArray(names)||!names.length||names.length>pending.preview.reviewers.length||
+        new Set(names).size!==names.length||names.some(name=>!pending.preview.reviewers.includes(name)))return false;
+      pending.finish({reviewers:names});
     }else pending.finish(value.confirmed);
     return true;
   }

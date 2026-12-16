@@ -3,6 +3,12 @@ const fs=require('node:fs');
 const {readArcheryConfig,createArcheryMcp,pendingPage,approvalResult,orderDetail}=require('./archery-mcp.cjs');
 const {createArcheryCache}=require('./archery-cache.cjs');
 const INTERVAL_MS=5*60*1000;
+const RANGES=[0,7,15,30];
+// Archery 无时区的提交时间按北京时间解析；无法识别时保留工单。
+function submittedAt(value){
+  const local=/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?$/;
+  return Date.parse(local.test(value)?value.replace(' ','T')+'+08:00':value);
+}
 
 // 轮询属于主进程，关闭或切换页面不会停止；快照只返回摘要，详情由独立缓存按账号隔离。
 function createArcheryPending({readConfig=readArcheryConfig,createClient=createArcheryMcp,confirmApproval=async()=>false,confirmRejection=async()=>false,confirmExecution=async()=>false,
@@ -11,9 +17,11 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
   // flight 只代表列表刷新；审核、执行与详情按工单编号各自进行，不再阻塞其他工单。
   let closed=false,timer,flight=null,controller,client=null,config=null,page=1,enabled=true,live=false;
   let moduleEnabled=true,moduleGeneration=0,confirmingId=null;
+  let rangeDays=7;
   let items=[],hasMore=false,sourceTotal=null,lastChecked=null,state='idle',error='';
   try {
     const saved=JSON.parse(fs.readFileSync(settingsFile,'utf8'));
+    if(RANGES.includes(saved.rangeDays))rangeDays=saved.rangeDays;
     if(typeof saved.enabled==='boolean')enabled=saved.enabled;
   } catch {} // 首次使用或配置损坏时默认开启，不覆盖原文件。
   const approvals=new Map(),largeDetails=new Map(),operations=new Map(),reading=new Map(),requests=new Set(),notices=new Map();let contentRevision=0;
@@ -22,9 +30,12 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
   const approvalKey=(id,operation='approve')=>`${accountKey()}:${id}:${operation==='reject'?'approve':operation}`;
   const eligible=(operation='approve')=>Boolean(moduleEnabled&&(operation==='execute'?config?.canExecute&&config?.canList:operation==='reject'?config?.canReject:config?.canApprove)&&client&&live&&lastChecked!==null&&clock.now()-lastChecked<5*60*1000);
   // busy 表示仍有任意在途请求（用于关闭和切换配置）；refreshing 只表示列表刷新，界面据此锁定刷新与翻页。
-  function snapshot(){return {state,error,notice:[...notices.values()].join(' '),enabled,canListExecute:Boolean(config?.canList),contentRevision,canDetail:Boolean(config?.canDetail&&(client&&live||items.some(item=>cache.has(accountKey(),item.id)))),canApprove:eligible(),canReject:eligible('reject'),canExecute:eligible('execute'),
+  function snapshot(){
+    const cutoff=clock.now()-rangeDays*86400000;
+    const visible=rangeDays?items.filter(item=>!(submittedAt(item.createdAt)<cutoff)):items;
+    return {rangeDays,hiddenCount:items.length-visible.length,state,error,notice:[...notices.values()].join(' '),enabled,canListExecute:Boolean(config?.canList),contentRevision,canDetail:Boolean(config?.canDetail&&(client&&live||items.some(item=>cache.has(accountKey(),item.id)))),canApprove:eligible(),canReject:eligible('reject'),canExecute:eligible('execute'),
     busy:Boolean(flight||operations.size||reading.size),refreshing:Boolean(flight),confirming:confirmingId!==null,page,
-    items:items.map(item=>({...item,approvalStatus:approvals.get(approvalKey(item.id))||'',executionStatus:approvals.get(approvalKey(item.id,'execute'))||'',
+    items:visible.map(item=>({...item,approvalStatus:approvals.get(approvalKey(item.id))||'',executionStatus:approvals.get(approvalKey(item.id,'execute'))||'',
       operating:operations.get(item.id)?.operation||'',reading:reading.has(item.id)})),hasMore,sourceTotal,lastChecked,intervalMs};}
   // 并行处理时每笔工单保留自己的提示，最多展示最近三条，避免后一笔的“已取消”覆盖前一笔的“结果未知”。
   function note(id,text){notices.delete(id);if(!text)return;notices.set(id,text);while(notices.size>3)notices.delete(notices.keys().next().value);}
@@ -49,17 +60,20 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
     return current;
   }
   function schedule(){clearTimer();if(!closed&&moduleEnabled&&enabled){timer=clock.setTimeout(()=>void refresh(),intervalMs);timer.unref?.();}}
+  function saveSettings(settings){
+    // 先落盘再改运行态；保存失败时开关保持原样。
+    try {
+      if(!settingsFile)throw new Error();
+      fs.writeFileSync(settingsFile+'.tmp',JSON.stringify(settings),{mode:0o600});
+      fs.renameSync(settingsFile+'.tmp',settingsFile);
+    }catch {throw new Error('工单列表设置保存失败，请重试');}
+  }
   function setEnabled(value) {
     if(closed)throw new Error('Archery 接入已关闭。');
     if(typeof value!=='boolean')throw new Error('无效的自动刷新设置');
     if(value===enabled)return snapshot();
     if(flight)throw new Error('正在刷新，请稍后修改设置');
-    // 先落盘再改运行态；保存失败时开关保持原样。
-    try {
-      if(!settingsFile)throw new Error();
-      fs.writeFileSync(settingsFile+'.tmp',JSON.stringify({enabled:value}),{mode:0o600});
-      fs.renameSync(settingsFile+'.tmp',settingsFile);
-    }catch {throw new Error('自动刷新设置保存失败，请重试');}
+    saveSettings({enabled:value,rangeDays});
     enabled=value;
     if(!enabled){clearTimer();return snapshot();}
     return refresh();
@@ -239,6 +253,11 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
     if(name==='snapshot')return snapshot();
     if(!moduleEnabled)throw Error('Archery 已关闭，请先开启');
     if(name==='refresh')return refresh();
+    if(name==='set-range'){
+      if(!RANGES.includes(value))throw Error('无效的提交时间范围');
+      if(value!==rangeDays){saveSettings({enabled,rangeDays:value});rangeDays=value;}
+      return snapshot();
+    }
     if(name==='set-enabled')return setEnabled(value);
     if(name==='approve'||name==='reject'||name==='execute')return perform(name,value,confirm);
     if(name==='detail'||name==='detail-large'||name==='detail-refresh')return detail(value,name==='detail-large',name==='detail-refresh',null,confirm);

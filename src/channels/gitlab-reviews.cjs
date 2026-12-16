@@ -1,5 +1,5 @@
 'use strict';
-const {reviewCard,sendReview}=require('./feishu-review.cjs');
+const {reviewCard,sendReview,reviewContacts}=require('./feishu-review.cjs');
 const {randomUUID}=require('node:crypto');
 const {createGitlabClient,gitlabUrl}=require('../reports/gitlab.cjs');
 
@@ -17,7 +17,8 @@ function eligible(status){
 function createGitlabReviews({readConnection,openExternal,fetchImpl}){
   const rows=new Map();
   let busy=false,generation=0;
-  function clear(){generation++;rows.clear();}
+  let reviewerConfig;
+  function clear(){generation++;rows.clear();reviewerConfig=undefined;}
   function current(key){
     const saved=readConnection(),item=rows.get(key);
     if(!item||saved.url!==item.host||saved.username!==item.username)throw Error('列表或账号已更新，请刷新后重试。');
@@ -57,7 +58,11 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl}){
       }
       if(stamp!==generation)throw Error('GitLab 读取已取消。');
       for(const item of items)rows.set(item.key,item);
-      return {items,failed,page:result.page,hasMore:result.hasMore,username:saved.username};
+      reviewerConfig=JSON.stringify(saved.feishu?.reviewers);
+      let reviewers=[],reviewerError='';
+      try{reviewers=reviewContacts(saved.feishu?.reviewers).map(contact=>contact.name);}
+      catch(error){reviewerError=error.message;}
+      return {items,failed,page:result.page,hasMore:result.hasMore,username:saved.username,reviewers,reviewerError};
     }finally{busy=false;}
   }
   async function open(key){
@@ -114,9 +119,15 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl}){
       if(items.some(item=>item.requested))throw Error('请先核实群消息，刷新后再操作。');
       const bot=saved.feishu;
       if(!bot?.webhook||!bot.secret)throw Error('请在 [gitlab.feishu] 中配置 webhook 和 secret。');
-      const card=reviewCard(items);
+      if(reviewerConfig!==JSON.stringify(bot.reviewers))throw Error('审核人配置已变化，请刷新后重新选择。');
+      const contacts=reviewContacts(bot.reviewers);
+      const choice=await confirm(items,contacts.map(contact=>contact.name));
+      if(!choice)return false;
+      const names=Array.isArray(choice.reviewers)?choice.reviewers:[];
+      const reviewers=contacts.filter(contact=>names.includes(contact.name));
+      if((contacts.length&&!reviewers.length)||reviewers.length!==names.length)throw Error('请选择已配置的飞书审核人。');
+      const card=reviewCard(items,reviewers);
       if(Buffer.byteLength(JSON.stringify(card))>19000)throw Error('卡片内容过长，请减少所选 MR。');
-      if(!await confirm(items))return false;
       const client=createGitlabClient({...saved,fetchImpl});
       if((await client.currentUser()).username!==saved.username)throw Error('GitLab 账号已变化，请重新连接。');
       for(let i=0;i<items.length;i+=3){
@@ -129,7 +140,8 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl}){
         }));
       }
       const latest=current(keys[0]).saved;
-      if(latest.token!==saved.token||latest.feishu?.webhook!==bot.webhook||latest.feishu?.secret!==bot.secret)
+      if(latest.token!==saved.token||latest.feishu?.webhook!==bot.webhook||latest.feishu?.secret!==bot.secret||
+        JSON.stringify(latest.feishu?.reviewers)!==JSON.stringify(bot.reviewers))
         throw Error('连接配置已变化，请刷新后重试。');
       // 发送前消费选择，响应丢失时也不能直接重发。
       for(const item of items)item.requested=true;

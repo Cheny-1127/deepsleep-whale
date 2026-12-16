@@ -88,7 +88,7 @@ test('own requests send one card for the confirmed selection and block stale or 
     if(url.pathname.endsWith('/approvals'))return Response.json({approved:url.pathname.endsWith('/3/approvals')||items[1].approved===true,user_can_approve:false,user_has_approved:false});
     return Response.json(items[Number(url.pathname.split('/').pop())-1]);
   }});
-  const result=await api.list(1),keys=result.items.map(item=>item.key);
+  const result=await api.list(1);let keys=result.items.map(item=>item.key);
   assert.equal(keys.length,2);assert.ok(!JSON.stringify(result).includes('fixture-secret'));
   await assert.rejects(api.approve(keys[0],()=>true),/不能审批自己/);
   await assert.rejects(api.requestReview([keys[0],keys[0]],()=>true),/请选择/);
@@ -99,12 +99,31 @@ test('own requests send one card for the confirmed selection and block stale or 
   await assert.rejects(api.requestReview(keys,()=>true),/已通过审批/);
   items[1].approved=false;
   assert.equal(posts.length,0);
-  assert.equal(await api.requestReview(keys,rows=>rows.length===2),true);
+  saved.feishu.reviewers={'甲':'ou_first','乙':'ou_second','丙':'ou_third'};
+  await assert.rejects(api.requestReview(keys,()=>true),/审核人配置已变化/);
+  const refreshed=await api.list(1);
+  assert.deepEqual(refreshed.reviewers,['甲','乙','丙']);
+  assert.ok(!JSON.stringify(refreshed).includes('ou_first'));
+  keys=refreshed.items.map(item=>item.key);
+  for(const reviewers of [[],['甲','甲'],['陌生人']]){
+    await assert.rejects(api.requestReview(keys,()=>({reviewers})),/请选择/);
+  }
+  await assert.rejects(api.requestReview(keys,()=>{
+    saved.feishu.reviewers['甲']='ou_changed';
+    return {reviewers:['甲']};
+  }),/配置已变化/);
+  assert.equal(posts.length,0);
+  keys=(await api.list(1)).items.map(item=>item.key);
+  assert.equal(await api.requestReview(keys,(rows,names)=>{
+    assert.equal(rows.length,2);assert.deepEqual(names,['甲','乙','丙']);
+    return {reviewers:['甲','乙']};
+  }),true);
   await assert.rejects(api.requestReview(keys,()=>true),/核实/);
   assert.equal(posts.length,1);assert.equal(posts[0].raw,saved.feishu.webhook);
   const {card}=JSON.parse(posts[0].body);
-  assert.deepEqual(card.elements.filter(el=>el.text?.content.startsWith('[查看 MR]')).map(el=>el.text.content),
-    [1,2].map(iid=>`[查看 MR](https://example.test/team/code/-/merge_requests/${iid})`));
+  assert.deepEqual(posts[0].body.match(/<at id=.*?><\/at>/g),['<at id=ou_changed></at>','<at id=ou_second></at>']);
+  assert.deepEqual(card.elements.flatMap(el=>el.actions||[]).map(button=>button.url),
+    [1,2].map(iid=>`https://example.test/team/code/-/merge_requests/${iid}`));
 });
 
 test('mixed list separates owners from approvers even when GitLab permits self approval',async()=>{

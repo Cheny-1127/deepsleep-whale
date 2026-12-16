@@ -672,3 +672,31 @@ test('a failed status refresh after approval retains its known success and never
   assert.equal(f.approvalCalls.length,1);assert.equal(f.executionCalls.length,0);
   await assert.rejects(f.receiver.action('approve',566,async()=>true),/已处理/);
 });
+
+test('submission range filters the source page locally and persists alongside auto refresh',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'whale-order-range-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const settingsFile=path.join(dir,'archery.json'),f=fixture(t,{settingsFile});
+  const now=Date.parse('2026-12-14T22:13:05+08:00');
+  f.setNow(now);
+  const dates=['2026-12-07 22:13:05','2026-12-01 12:33:00','2026-11-23 16:27:13','2026-11-01 00:00:00',null,'unknown'];
+  f.setRequest(async page=>response(page,{more:true,items:dates.map((created_at,i)=>({order_id:i+1,order_type:'work_order',created_at}))}));
+  const first=await f.receiver.action('refresh');
+  assert.deepEqual(first.items.map(i=>i.id),[6,5,1]);
+  assert.equal(first.hiddenCount,3);assert.equal(first.hasMore,true);
+  f.setNow(now+1000);
+  assert.equal(f.receiver.snapshot().hiddenCount,4);
+  for(const [days,hidden] of [[15,2],[0,0],[30,1]]){
+    const result=await f.receiver.action('set-range',days);
+    assert.equal(result.hiddenCount,hidden);
+    assert.equal(result.items.length,6-hidden);
+  }
+  assert.equal(f.calls.length,1);
+  await assert.rejects(f.receiver.action('set-range',-1),/无效/);
+  await f.receiver.action('set-enabled',false);
+  const restarted=fixture(t,{settingsFile}).receiver;
+  assert.equal(restarted.snapshot().rangeDays,30);
+  assert.equal(restarted.snapshot().enabled,false);
+  await restarted.action('set-range',0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile,'utf8')),{enabled:false,rangeDays:0});
+});

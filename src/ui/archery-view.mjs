@@ -1,9 +1,13 @@
+import { createSelectView } from './select-view.mjs';
 import { updateSidebarStatus } from './sidebar-view.mjs';
 import { confirmAction } from './confirm-dialog.mjs';
 const $=id=>document.getElementById('archery-'+id);
 
 export function createArcheryView() {
   if(!$('view'))return;
+  const ranges=[7,15,30,0].map(days=>({value:String(days),label:days?`近 ${days} 天`:'全部'}));
+  const rangePicker=createSelectView({picker:$('range-picker'),trigger:$('range-trigger'),options:$('range-options'),
+    label:$('range-selected'),onChange:value=>act('set-range',Number(value))});
   // busy 只锁刷新、翻页和连接设置；工单操作与详情按行锁定，处理一笔时其他工单仍可操作。
   let latest=null,busy=false,listKey='',sequence=0,approvalButtons=[],detailRows=new Map(),actionError='';
   const pendingRows=new Map();
@@ -15,12 +19,14 @@ export function createArcheryView() {
       return;
     }
     confirmationToken=request.token;
-    let confirmed=false,reason=null;
+    let confirmed=false,reason=null,reviewers=[];
     try{
       if(request.operation==='gitlab-request'){
         const items=request.item;
+        reviewers=[...pickedReviewers];
+        if((request.reviewers?.length&&!reviewers.length)||reviewers.some(name=>!request.reviewers?.includes(name)))return;
         confirmed=await confirmAction({owner:$('gitlab'),title:`发送 ${items.length} 条 MR 到飞书群？`,
-          message:`将以 @${items[0].username} 发送一张审核卡片，包含以下 MR 及链接。\n\n`+
+          message:(reviewers.length?`将在群里提醒 ${reviewers.join('、')}`:'未指定审核人，将发送普通群卡片。')+'\n\n'+
             items.map(item=>`${item.project} !${item.iid} · ${item.draft?'草稿 · ':''}${item.title}\n${item.source} → ${item.target}`).join('\n\n'),
           confirmLabel:'发送卡片'});
         return;
@@ -47,7 +53,7 @@ export function createArcheryView() {
     }catch{/* 弹窗无法展示时按取消处理，不保留待确认请求。 */}finally{
       if(confirmationToken===request.token)confirmationToken=null;
       // 只回传本次令牌与明确确认结果；账号、工单编号及权限由主进程再次检查。
-      try{await invoke('confirm-approval',{token:request.token,confirmed,...(confirmed&&reason?{remark:reason.value.trim()}:{})});}catch{}
+      try{await invoke('confirm-approval',{token:request.token,confirmed,...(confirmed&&reviewers.length?{reviewers}:{}),...(confirmed&&reason?{remark:reason.value.trim()}:{})});}catch{}
     }
   });
   window.whale.onArcheryLargeConfirmation?.(async request=>{
@@ -105,10 +111,11 @@ export function createArcheryView() {
     $('feedback').textContent=actionError||data.notice||'';
     const when=data.lastChecked?`上次成功刷新：${new Date(data.lastChecked).toLocaleString('zh-CN')}`:'启动后自动读取待处理列表。';
     $('checked').textContent=data.refreshing?`${when} · 正在刷新`:`${when} · ${on?'每 5 分钟自动刷新':'已暂停自动刷新'}`;
-    $('count').textContent=`本页 ${data.items.length} 条`;
+    rangePicker.render({items:ranges,value:String(data.rangeDays??7),disabled:busy||data.refreshing});
+    $('count').textContent=`本页 ${data.items.length} 条`+(data.hiddenCount?` · 已隐藏 ${data.hiddenCount} 条`:'');
     $('pagination').textContent=`来源第 ${data.page} 页 · ${data.hasMore?'还有下一页':'已到最后一页'}。${data.canListExecute?'待我审核与当前账号可见的待执行工单合并展示，匹配总数未知。':'待执行列表工具未开放，当前仅展示待审核工单，匹配总数未知。'}`;
     $('empty').hidden=Boolean(data.items.length);
-    $('empty').textContent=data.lastChecked?(data.hasMore?'本来源页没有待处理的数据工单，可以继续查看下一页。':'本页暂无待处理的数据工单。'):data.refreshing?'正在读取待处理列表…':'尚未取得待处理列表。';
+    $('empty').textContent=data.hiddenCount?`本页近 ${data.rangeDays} 天没有待处理工单，选择“全部”可查看更早的工单。`:data.lastChecked?(data.hasMore?'本来源页没有待处理的数据工单，可以继续查看下一页。':'本页暂无待处理的数据工单。'):data.refreshing?'正在读取待处理列表…':'尚未取得待处理列表。';
     $('refresh').disabled=busy||data.refreshing;
     $('previous').disabled=busy||data.refreshing||data.page<=1;
     $('next').disabled=busy||data.refreshing||!data.hasMore;
@@ -321,13 +328,27 @@ export function createArcheryView() {
   });
   let reviewPage=1,reviewBusy=false;
   const selected=new Map(),send=$('gitlab-send');
+  const picker=$('gitlab-reviewers');
+  let candidates=[],pickedReviewers=[],reviewerError='';
+  const reviewerSelect=createSelectView({picker,trigger:$('reviewer-trigger'),label:$('reviewer-selected'),
+    options:$('reviewer-options'),multiple:true,placeholder:'选择审核人',
+    onChange:names=>{pickedReviewers=candidates.filter(name=>names.includes(name));updateSelection();}});
+  $('reviewer-config').addEventListener('click',async()=>{
+    reviewerSelect.close();
+    const locate=await confirmAction({owner:$('gitlab'),title:'飞书审核人配置',
+      message:(reviewerError||'尚未配置审核人。')+'\n在工单列表所用的 TOML 中填写群成员的飞书 open_id 或 user_id，保存后刷新 MR 列表。\n\n[gitlab.feishu.reviewers]\n"张三" = "ou_example_1"\n"李四" = "ou_example_2"',
+      confirmLabel:'在文件夹中显示'});
+    if(locate)try{await invoke('open-config');}catch(error){reviewError(error);}
+  });
   function updateSelection(){
-    send.disabled=reviewBusy||!selected.size;
+    $('reviewer-config').hidden=candidates.length>0;
+    reviewerSelect.render({items:candidates.map(name=>({value:name,label:name})),value:pickedReviewers,disabled:reviewBusy});
+    send.disabled=reviewBusy||!selected.size||Boolean(reviewerError)||(candidates.length>0&&!pickedReviewers.length);
     send.textContent=`请求审核（${selected.size}）`;
   }
   send.addEventListener('click',async()=>{
     if(reviewBusy||!selected.size)return;
-    reviewBusy=true;reviewError(null);
+    reviewBusy=true;reviewError(null);updateSelection();
     const controls=[$('gitlab-refresh'),...$('gitlab').querySelectorAll('button:enabled,input:enabled')];
     for(const control of controls)control.disabled=true;
     $('gitlab-feedback').textContent='';
@@ -405,7 +426,7 @@ export function createArcheryView() {
     approve.type='button';approve.className='primary';approve.textContent='审批通过';
     approve.addEventListener('click',async()=>{
       if(reviewBusy)return;
-      reviewBusy=true;reviewError(null);
+      reviewBusy=true;reviewError(null);updateSelection();
       const controls=[$('gitlab-refresh'),...$('gitlab').querySelectorAll('button:enabled,input:enabled')];
       for(const control of controls)control.disabled=true;
       $('gitlab-feedback').textContent='';
@@ -417,14 +438,14 @@ export function createArcheryView() {
           $('gitlab-feedback').textContent=`已审批通过 ${item.project}!${item.iid}。`;
         }
       }catch(error){reviewError(error);}
-      finally{reviewBusy=false;for(const control of controls)control.disabled=false;}
+      finally{reviewBusy=false;for(const control of controls)control.disabled=false;updateSelection();}
     });
     row.append(button,approve,detail);return row;
   }
   async function loadReviews(page){
     if(reviewBusy)return;
     reviewBusy=true;reviewError(null);
-    selected.clear();updateSelection();
+    selected.clear();candidates=[];pickedReviewers=[];reviewerError='';updateSelection();
     $('gitlab-refresh').disabled=$('gitlab-previous').disabled=$('gitlab-next').disabled=true;
     $('gitlab-feedback').textContent='';
     $('gitlab-heading').hidden=true;
@@ -433,6 +454,9 @@ export function createArcheryView() {
     try{
       const result=await invoke('gitlab-reviews',page);
       reviewPage=result.page;
+      candidates=result.reviewers||[];reviewerError=result.reviewerError||'';
+      if(candidates.length===1)pickedReviewers=[...candidates];
+      if(reviewerError)reviewError(Error(reviewerError));
       $('gitlab-list').replaceChildren(...result.items.map(reviewRow));
       $('gitlab-heading').hidden=!result.items.length;
       const hint=result.items.some(item=>item.mine)?'勾选自己发起的 MR，可向飞书群请求审核。':'';
@@ -441,7 +465,7 @@ export function createArcheryView() {
       $('gitlab-page').textContent=`来源第 ${reviewPage} 页${result.hasMore?' · 还有下一页':''}`;
       $('gitlab-previous').disabled=reviewPage<=1;$('gitlab-next').disabled=!result.hasMore;
     }catch(error){reviewPage=1;$('gitlab-status').textContent='';reviewError(error);}
-    finally{reviewBusy=false;$('gitlab-refresh').disabled=false;}
+    finally{reviewBusy=false;$('gitlab-refresh').disabled=false;updateSelection();}
   }
   for(const name of ['orders','gitlab']){
     const tab=$('to-'+name),gitlab=name==='gitlab';

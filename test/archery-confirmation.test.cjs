@@ -107,3 +107,11 @@ test('a large read inside an approval asks the same page through the large-detai
   assert.equal(seen,true);assert.equal(asked[0].sender,f.sender);assert.equal(asked[0].signal,'signal');
   f.bridge.reply(f.sender,{token,confirmed:false});assert.equal(await waiting,false);
 });
+
+test('MR confirmation accepts only selected candidates from this prompt',async t=>{
+  const f=fixture(t),waiting=f.bridge.request(f.sender,[],{operation:'gitlab-request',reviewers:['甲','乙']});
+  const reply=reviewers=>f.bridge.reply(f.sender,{token:f.messages[0].token,confirmed:true,reviewers});
+  for(const names of [[],undefined,['甲','甲'],['丙']])assert.equal(reply(names),false);
+  assert.equal(reply(['乙']),true);
+  assert.deepEqual(await waiting,{reviewers:['乙']});
+});
