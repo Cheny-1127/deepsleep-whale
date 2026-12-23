@@ -9,23 +9,27 @@ function text(value,max,label){
   if(typeof value!=='string'||!value.trim()||value.length>max||/[\x00-\x1f\x7f]/.test(value))fail(label+'不正确');
   return value.trim();
 }
-function connectionInput(value,previous){
+function credentials(value,previous){
   const raw=text(value?.baseUrl,2048,'API 地址');let url;
   try{url=new URL(raw);}catch{fail('请填写完整的 API 地址');}
   if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash||/\s/.test(raw))fail('API 地址只支持无账号、参数和片段的 HTTP 或 HTTPS 地址');
   url.pathname=url.pathname.replace(/\/+$/,'');
   if(/\/(chat\/completions|responses)$/i.test(url.pathname))fail('API 地址请填写基础地址，例如 https://example.com/v1');
   const baseUrl=url.href.replace(/\/+$/,'');
-  const model=text(value?.model,200,'模型名称');
-  if(!['chat','responses'].includes(value?.protocol))fail('请选择支持的接口类型');
-  const reasoningEffort=value?.reasoningEffort===undefined?previous?.reasoningEffort||'':value.reasoningEffort;
-  if(!['','low','medium','high','xhigh','max'].includes(reasoningEffort))fail('请选择支持的推理强度');
   let apiKey=typeof value?.apiKey==='string'?value.apiKey.trim():'';
   if(!apiKey){
     if(previous&&previous.baseUrl!==baseUrl)fail('更换 API 地址后，请重新填写密钥');
     apiKey=previous?.apiKey||'';
   }
   if(!apiKey||apiKey.length>4096||/[^\x21-\x7e]/.test(apiKey))fail('请填写有效的 API Key 密钥');
+  return {baseUrl,apiKey};
+}
+function connectionInput(value,previous){
+  const {baseUrl,apiKey}=credentials(value,previous);
+  const model=text(value?.model,200,'模型名称');
+  if(!['chat','responses'].includes(value?.protocol))fail('请选择支持的接口类型');
+  const reasoningEffort=value?.reasoningEffort===undefined?previous?.reasoningEffort||'':value.reasoningEffort;
+  if(!['','low','medium','high','xhigh','max'].includes(reasoningEffort))fail('请选择支持的推理强度');
   return {baseUrl,apiKey,model,protocol:value.protocol,reasoningEffort};
 }
 async function jsonBody(response){
@@ -90,7 +94,7 @@ function conversationOutput(data){
   return structuredClone(data.output.filter(item=>item.type!=='reasoning'||typeof item.encrypted_content==='string'&&item.encrypted_content));
 }
 function createAiService({store,fetchImpl=globalThis.fetch,timeoutMs=120000}){
-  let connection=null,error='',closed=false,testController=null,lastUsage=null;const requests=new Set();
+  let connection=null,error='',closed=false,testController=null,modelsController=null,lastUsage=null;const requests=new Set();
   try{const saved=store.load();if(saved)connection=connectionInput(saved);}catch(reason){error=reason instanceof AiError?'AI 配置格式不兼容，原文件已保留':reason.message;}
   const snapshot=()=>({...DEFAULTS,...(connection?{baseUrl:connection.baseUrl,model:connection.model,protocol:connection.protocol,reasoningEffort:connection.reasoningEffort}:{}),configured:Boolean(connection),hasKey:Boolean(connection?.apiKey),error,busy:requests.size>0,lastUsage:lastUsage?{...lastUsage}:null});
   function editable(){if(closed)fail('AI 服务已关闭');if(requests.size)fail('AI 请求正在进行，请稍后修改配置');}
@@ -100,33 +104,38 @@ function createAiService({store,fetchImpl=globalThis.fetch,timeoutMs=120000}){
     if(typeof system!=='string'||system.length>30000)fail('AI 写作要求过长');
     if(sessionId&&!/^[a-zA-Z0-9_-]{1,80}$/.test(sessionId))fail('会话编号不正确');
     const history=messages===undefined?null:conversationInput(messages,value.protocol);
+    const endpoint=value.protocol==='responses'?'responses':'chat/completions';
+    const body=value.protocol==='responses'?{model:value.model,input:history||prompt,...(history?{include:['reasoning.encrypted_content']}:{}),...(system?{instructions:system}:{}),...(value.reasoningEffort?{reasoning:{effort:value.reasoningEffort}}:{}),store:false,stream:false}:{model:value.model,messages:[...(system?[{role:'system',content:system}]:[]),...(history||[{role:'user',content:prompt}])],...(value.reasoningEffort?{reasoning_effort:value.reasoningEffort}:{}),store:false,stream:false};
+    body.prompt_cache_key=cacheKey(value,system,sessionId);
+    const result=await fetchJson(value,endpoint,body,signal,data=>({text:outputText(data,value.protocol),usage:reportedUsage(data?.usage),...(history?{items:value.protocol==='responses'?conversationOutput(data):null}:{})}));
+    lastUsage=result.usage?{model:value.model,protocol:value.protocol,...result.usage}:null;
+    return result;
+  }
+  async function fetchJson(value,endpoint,body,signal,parse=data=>data){
     const controller=new AbortController();requests.add(controller);
     const abort=()=>controller.abort(new AiError('AI 请求已取消'));
     let rejectAbort;const interrupted=new Promise((_,reject)=>rejectAbort=reject);
     const onAbort=()=>rejectAbort(controller.signal.reason instanceof AiError?controller.signal.reason:new AiError('AI 请求已取消'));
     controller.signal.addEventListener('abort',onAbort,{once:true});signal?.addEventListener('abort',abort,{once:true});
     if(signal?.aborted)abort();
-    const timer=setTimeout(()=>controller.abort(new AiError('AI 请求超时，请检查连接或稍后重试')),timeoutMs);
-    const endpoint=value.protocol==='responses'?'responses':'chat/completions';
-    const body=value.protocol==='responses'?{model:value.model,input:history||prompt,...(history?{include:['reasoning.encrypted_content']}:{}),...(system?{instructions:system}:{}),...(value.reasoningEffort?{reasoning:{effort:value.reasoningEffort}}:{}),store:false,stream:false}:{model:value.model,messages:[...(system?[{role:'system',content:system}]:[]),...(history||[{role:'user',content:prompt}])],...(value.reasoningEffort?{reasoning_effort:value.reasoningEffort}:{}),store:false,stream:false};
-    body.prompt_cache_key=cacheKey(value,system,sessionId);
+    const timer=setTimeout(()=>controller.abort(new AiError('AI 请求超时，请检查连接或稍后重试')),endpoint==='models'?Math.min(timeoutMs,15000):timeoutMs);
     try{
-      const result=await Promise.race([interrupted,(async()=>{
+      return await Promise.race([interrupted,(async()=>{
         if(controller.signal.aborted)throw controller.signal.reason;
-        const response=await fetchImpl(value.baseUrl+'/'+endpoint,{method:'POST',headers:{Authorization:'Bearer '+value.apiKey,'Content-Type':'application/json'},body:JSON.stringify(body),redirect:'error',signal:controller.signal});
+        const headers={Authorization:'Bearer '+value.apiKey};
+        const options=body?{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(body)}:{method:'GET',headers};
+        const response=await fetchImpl(value.baseUrl+'/'+endpoint,{...options,redirect:'error',signal:controller.signal});
         if(!response.ok){
           try{await response.body?.cancel();}catch{}
           if([401,403].includes(response.status))fail('API 密钥无效或没有模型访问权限');
           if(response.status===400&&value.reasoningEffort)fail('AI 请求参数不受支持（HTTP 400），请尝试「模型默认」或检查模型和接口类型');
           if(response.status===429)fail('AI 请求受限，请检查额度或稍后重试');
+          if(response.status===404&&endpoint==='models')fail('未找到模型列表，请检查 API 地址是否需要 /v1');
           if(response.status===404)fail('未找到 AI 接口或模型，请检查地址、接口类型和模型名称');
           fail('AI 服务请求失败（HTTP '+response.status+'），请检查配置后重试');
         }
-        const data=await jsonBody(response);
-        return {text:outputText(data,value.protocol),usage:reportedUsage(data?.usage),...(history?{items:value.protocol==='responses'?conversationOutput(data):null}:{})};
+        return parse(await jsonBody(response));
       })()]);
-      lastUsage=result.usage?{model:value.model,protocol:value.protocol,...result.usage}:null;
-      return result;
     }catch(reason){if(reason instanceof AiError)throw reason;if(controller.signal.aborted)throw controller.signal.reason;fail('无法连接 AI 服务，请检查地址、网络和接口类型');}
     finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);controller.signal.removeEventListener('abort',onAbort);controller.abort();requests.delete(controller);}
   }
@@ -139,6 +148,25 @@ function createAiService({store,fetchImpl=globalThis.fetch,timeoutMs=120000}){
       try{const result=await request(candidate,{prompt:'请只回复 OK。',signal:testController.signal});return {ok:true,usage:result.usage};}finally{testController=null;}
     },
     cancelTest(){testController?.abort();},
+    async listModels(value){
+      if(closed)fail('AI 服务已关闭');
+      const candidate=credentials(value,connection);
+      modelsController?.abort();
+      const controller=new AbortController();modelsController=controller;
+      try{
+        const result=await fetchJson(candidate,'models',null,controller.signal);
+        const ids=new Set();
+        for(const item of Array.isArray(result?.data)?result.data:[]){
+          const id=item?.id;
+          if(typeof id!=='string'||!id.trim()||id.length>200||/[\x00-\x1f\x7f]/.test(id))continue;
+          if(id.trim()===candidate.apiKey||id.includes('Bearer '+candidate.apiKey))continue;
+          ids.add(id.trim());
+        }
+        if(!ids.size)fail('服务商未返回可用模型');
+        return [...ids].sort();
+      }finally{if(modelsController===controller)modelsController=null;}
+    },
+    cancelModels(){modelsController?.abort();},
     async generate(value){if(closed)fail('AI 服务已关闭');if(!connection)fail('请先打开「AI 功能 → 配置」保存模型连接');return (await request({...connection},value)).text;},
     async chat(value){if(closed)fail('AI 服务已关闭');if(!connection)fail('请先打开「AI 功能 → 配置」保存模型连接');if(!value?.sessionId||!value?.messages)fail('请提供会话编号和消息');return request({...connection},value);},
     close(){closed=true;for(const controller of requests)controller.abort(new AiError('AI 请求已取消'));}

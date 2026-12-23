@@ -9,7 +9,10 @@
 .ai-settings-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
 .ai-settings-dialog .ui-select-trigger{box-sizing:border-box;height:40px;font-size:12px}
 .ai-settings-dialog .ui-select-menu{box-sizing:border-box}
-#ai-effort-picker .ui-select-menu{top:auto;bottom:calc(100% + 8px)}
+.ai-model-row{display:grid;grid-template-columns:minmax(0,1fr) auto;position:relative;gap:8px}
+#ai-model-picker{position:static}
+#ai-model-loading{padding:9px 12px;color:var(--ui-text-subtle)}
+#ai-model-picker .ui-select-menu,#ai-effort-picker .ui-select-menu{top:auto;bottom:calc(100% + 8px)}
 .ai-settings-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:26px}
 .ai-settings-actions>div{display:flex;justify-content:flex-end;gap:8px;margin-left:auto}
 .ai-settings-actions button{white-space:nowrap}

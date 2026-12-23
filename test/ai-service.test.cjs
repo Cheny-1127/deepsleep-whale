@@ -31,6 +31,34 @@ test('validation prevents invalid URLs, credentials in URLs, control characters 
  assert.throws(()=>service.save({...config,apiKey:'key\nsecret'}),/密钥|Key/);assert.throws(()=>service.save({...config,protocol:'other'}),/接口/);
  service.save({...config,baseUrl:'http://127.0.0.1:9999/v1'});assert.equal(service.snapshot().configured,true);
 });
+test('model discovery needs only credentials, returns unique IDs and keeps the saved connection intact',async t=>{
+ const calls=[],{baseUrl,apiKey}=config;
+ const {service}=setup(t,{fetchImpl:async(url,options)=>{
+  calls.push({url,options});
+  return Response.json({data:[{id:'model-b',owner:apiKey},{id:' model-a '},{id:'model-a'},null,{id:apiKey},{id:5},{id:'bad\nname'},{id:'x'.repeat(201)}]});
+ }});
+ assert.deepEqual(await service.listModels({baseUrl,apiKey}),['model-a','model-b']);
+ assert.equal(service.snapshot().configured,false);
+ const original=service.save(config);
+ await service.listModels({baseUrl,apiKey:''});
+ assert.deepEqual(service.snapshot(),original);
+ await assert.rejects(service.listModels({baseUrl:'https://other.example.test/v1'}),/更换.*密钥/);
+ assert.equal(calls.length,2);
+ for(const {url,options} of calls){
+  assert.equal(url,'https://ai.example.test/gateway/v1/models');assert.equal(options.method,'GET');
+  assert.equal(options.headers.Authorization,'Bearer '+apiKey);assert.equal(options.redirect,'error');assert.equal(options.body,undefined);
+ }
+});
+test('model discovery handles empty lists, safe errors and cancellation',async t=>{
+ let reply=()=>Response.json({data:[]});
+ const {service}=setup(t,{fetchImpl:async()=>reply()});
+ await assert.rejects(service.listModels(config),/未返回可用模型/);
+ reply=()=>new Response(config.apiKey,{status:404});
+ await assert.rejects(service.listModels(config),error=>/模型列表/.test(error.message)&&!error.message.includes(config.apiKey));
+ reply=()=>new Promise(()=>{});
+ const pending=service.listModels(config);service.cancelModels();
+ await assert.rejects(pending,/取消/);assert.equal(service.snapshot().busy,false);
+});
 test('test sends only a fixed probe and shared generation uses the same saved connection',async t=>{
  const calls=[];const {service}=setup(t,{fetchImpl:async(url,options)=>{calls.push({url,options});return answer('OK');}});
  await service.test(config);assert.equal(service.snapshot().configured,false);assert.equal(calls.length,1);assert.match(JSON.parse(calls[0].options.body).messages[0].content,/OK/);

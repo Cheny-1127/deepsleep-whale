@@ -389,6 +389,8 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
       if(name==='snapshot')return {value:ai.snapshot()};
       if(name==='save'){const saved=ai.save(value);windows.notifyAiSessions();return {value:saved};}
       if(name==='clear'){const saved=ai.clear();windows.notifyAiSessions();return {value:saved};}
+      if(name==='models')return {value:await ai.listModels(value)};
+      if(name==='cancel-models'){ai.cancelModels();return {value:{ok:true}};}
       if(name==='test')return {value:await ai.test(value)};
       if(name==='cancel-test'){ai.cancelTest();return {value:{ok:true}};}
       throw Error('不支持的 AI 配置操作');

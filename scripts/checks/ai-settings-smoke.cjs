@@ -16,10 +16,13 @@ store.createAiStore=options=>makeStore({...options,safeStorage:{isEncryptionAvai
  decryptString:raw=>{const decipher=crypto.createDecipheriv('aes-256-gcm',key,raw.subarray(0,12));decipher.setAuthTag(raw.subarray(-16));return Buffer.concat([decipher.update(raw.subarray(12,-16)),decipher.final()]).toString();}}});
 global.aiRequests=[];global.aiProbeMode='ok';
 electron.net.fetch=async(raw,options)=>{
- const url=new URL(raw);if(url.origin!=='https://ai.example.test'||options.method!=='POST'||options.redirect!=='error')throw Error('测试不访问外部网络');
- global.aiRequests.push({url:raw,body:JSON.parse(options.body)});
+ const url=new URL(raw);if(url.origin!=='https://ai.example.test'||options.redirect!=='error')throw Error('测试不访问外部网络');
+ const models=options.method==='GET'&&url.pathname==='/gateway/v1/models';
+ if(!models&&options.method!=='POST')throw Error('未知请求');
+ global.aiRequests.push({url:raw,body:models?null:JSON.parse(options.body)});
  if(global.aiProbeMode==='deny')return new Response('fixture-secret-key',{status:401});
  if(global.aiProbeMode==='hang')return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true}));
+ if(models)return Response.json({data:[{id:'sample-model'},{id:'other-model'},...Array.from({length:12},(_,i)=>({id:'test-model-'+i}))]});
  const payload=url.pathname.endsWith('/responses')?{status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'OK'}]}]}:{choices:[{finish_reason:'stop',message:{content:'OK'}}]};
  if(global.aiProbeMode==='cached')payload.usage={input_tokens:1600,output_tokens:1,input_tokens_details:{cached_tokens:1280}};
  return Response.json(payload);
@@ -33,7 +36,7 @@ let app,panel,pet;const errors=[];
 async function launch(){
  app=await electron.launch({executablePath:require('electron'),args:[bootstrap],env:{...process.env,WHALE_TEST_WINDOWS:'hidden',WHALE_DATA_DIR:dir,CODEX_HOME:dir,WHALE_CURSOR_HOME:dir,WHALE_CURSOR_STATE_DB:path.join(dir,'missing-state'),WHALE_QUOTA_API_KEY:'',WHALE_QUOTA_TOKEN_FILE:path.join(dir,'missing-token')}});
  app.context().setDefaultTimeout(10000);app.on('window',page=>page.on('pageerror',error=>errors.push(error.message)));
- await app.firstWindow();for(let i=0;i<100;i++){panel=app.windows().find(p=>p.url().endsWith('/index.html'));pet=app.windows().find(p=>p.url().endsWith('/pet.html'));if(panel&&pet)break;await new Promise(resolve=>setTimeout(resolve,30));}
+ await app.firstWindow();for(let i=0;i<100;i++){panel=app.windows().find(p=>new URL(p.url()).pathname.endsWith('/index.html'));pet=app.windows().find(p=>p.url().endsWith('/pet.html'));if(panel&&pet)break;await new Promise(resolve=>setTimeout(resolve,30));}
  assert.ok(panel&&pet);await panel.waitForFunction(()=>document.getElementById('ai-settings-open')?.title.length>0);
 }
 const openAi=async()=>{if(!await panel.locator('#nav-ai-sessions').isVisible())await panel.locator('#sidebar-more-toggle').click();await panel.locator('#nav-ai-sessions').click();};
@@ -63,7 +66,7 @@ async function checkFeatures(){
  assert.equal(await panel.locator('#ai-model').inputValue(),'sample-model');await panel.keyboard.press('Escape');await closed();
  assert.equal(await panel.evaluate(()=>document.activeElement.id),'ai-settings-open');
  for(const [width,height] of [[1060,770],[860,680]]){
-  await app.evaluate(({BrowserWindow},{width,height})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/index.html')).setSize(width,height),{width,height});
+  await app.evaluate(({BrowserWindow},{width,height})=>BrowserWindow.getAllWindows().find(w=>new URL(w.webContents.getURL()).pathname.endsWith('/index.html')).setSize(width,height),{width,height});
   await panel.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await panel.locator('#nav-ai-sessions').scrollIntoViewIfNeeded();
   const geometry=await panel.evaluate(()=>{
@@ -93,8 +96,21 @@ async function checkFeatures(){
  await open();assert.equal(await panel.locator('#ai-api-key').inputValue(),'');assert.equal(await panel.locator('#ai-api-key').getAttribute('type'),'password');assert.match(await panel.locator('#ai-api-key').getAttribute('placeholder'),/已保存/);
  await panel.locator('#ai-base-url').fill('https://other.example.test/v1');await panel.locator('#ai-settings-test').click();await panel.locator('#ai-settings-error:not([hidden])').waitFor();assert.match(await panel.locator('#ai-settings-error').innerText(),/更换.*地址.*密钥/);assert.equal((await app.evaluate(()=>global.aiRequests)).length,1);
  await panel.keyboard.press('Escape');await closed();await open();assert.equal(await panel.locator('#ai-base-url').inputValue(),'https://ai.example.test/gateway/v1');
+ const picker=panel.locator('#ai-model-trigger'),model=panel.locator('#ai-model');
+ await picker.click();await panel.locator('#ai-model-options [aria-selected="true"]').waitFor();
+ assert.equal(await panel.locator('#ai-model-options [aria-selected="true"]').getAttribute('aria-label'),'sample-model');
+ await panel.locator('#ai-model-options').getByRole('option',{name:'other-model',exact:true}).click();
+ assert.equal(await model.inputValue(),'other-model');assert.equal((await panel.evaluate(()=>window.whale.ai('snapshot'))).value.model,'sample-model');
+ await app.evaluate(()=>global.aiProbeMode='hang');await picker.click();await panel.waitForFunction(async()=>(await window.whale.ai('snapshot')).value.busy);
+ await panel.keyboard.press('Escape');await panel.waitForFunction(async()=>!(await window.whale.ai('snapshot')).value.busy);
+ assert.ok(await panel.locator('#ai-settings-dialog').isVisible());
+ await app.evaluate(()=>global.aiProbeMode='deny');await picker.click();await panel.locator('#ai-settings-error:not([hidden])').waitFor();
+ assert.match(await panel.locator('#ai-settings-error').innerText(),/手动输入/);assert.equal(await model.inputValue(),'other-model');
+ await model.fill('manual-model');assert.equal(await model.inputValue(),'manual-model');
  await app.evaluate(()=>global.aiProbeMode='deny');await panel.locator('#ai-settings-test').click();await panel.locator('#ai-settings-error:not([hidden])').waitFor();assert.ok(!(await panel.locator('#ai-settings-dialog').innerText()).includes('fixture-secret-key'));
- await app.evaluate(()=>global.aiProbeMode='cached');await panel.locator('#ai-protocol-trigger').focus();await panel.keyboard.press('ArrowDown');await panel.locator('#ai-protocol-options').getByRole('option',{name:'Responses',exact:true}).click();
+ await app.evaluate(()=>global.aiProbeMode='cached');await picker.focus();await panel.keyboard.press('ArrowDown');
+ await panel.locator('#ai-model-options [role="option"]:focus').waitFor();await panel.keyboard.press('Enter');assert.equal(await model.inputValue(),'other-model');
+ await panel.locator('#ai-protocol-trigger').focus();await panel.keyboard.press('ArrowDown');await panel.locator('#ai-protocol-options').getByRole('option',{name:'Responses',exact:true}).click();
  await panel.locator('#ai-effort-trigger').focus();await panel.keyboard.press('ArrowDown');await panel.locator('#ai-effort-options').getByRole('option',{name:'极高（xhigh）',exact:true}).click();
  await panel.locator('#ai-settings-test').click();await panel.locator('#ai-settings-feedback:not([hidden])').waitFor();const probe=(await app.evaluate(()=>global.aiRequests)).at(-1);assert.ok(probe.url.endsWith('/responses'));assert.deepEqual(probe.body.reasoning,{effort:'xhigh'});
  assert.match(probe.body.prompt_cache_key,/^whale-v1-[a-f0-9]+$/);assert.match(await panel.locator('#ai-settings-feedback').innerText(),/缓存读取 1280 tokens/);
@@ -103,9 +119,12 @@ async function checkFeatures(){
  await assert.rejects(pet.evaluate(()=>window.whale.ai('snapshot')),/仅允许在小屋/);
  const unsupported=await panel.evaluate(()=>window.whale.ai('generate',{prompt:'不得从页面调用'}));assert.match(unsupported.error,/不支持/);
  await open();for(const [width,height] of [[1060,770],[860,680]]){
-  await app.evaluate(({BrowserWindow},{width,height})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/index.html')).setSize(width,height),{width,height});
+  await app.evaluate(({BrowserWindow},{width,height})=>BrowserWindow.getAllWindows().find(w=>new URL(w.webContents.getURL()).pathname.endsWith('/index.html')).setSize(width,height),{width,height});
   const bounds=await panel.locator('#ai-settings-dialog').evaluate(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,bottom:r.bottom,width:innerWidth,height:innerHeight,overflow:el.scrollWidth>el.clientWidth};});
   assert.ok(bounds.left>=0&&bounds.right<=bounds.width&&bounds.bottom<=bounds.height&&!bounds.overflow);await panel.screenshot({path:path.join(output,`settings-${width}.png`)});
+  assert.equal(await model.inputValue(),'other-model');await picker.click();await panel.locator('#ai-model-options [aria-selected="true"]').waitFor();
+  assert.ok(await panel.locator('#ai-model-picker .ui-select-menu').evaluate(el=>{const r=el.getBoundingClientRect();return r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight&&r.left>=0;}));
+  await panel.screenshot({path:path.join(output,`models-${width}.png`)});await panel.keyboard.press('Escape');
   await panel.locator('#ai-effort-trigger').click();await panel.locator('#ai-effort-options').getByRole('option',{name:'模型默认',exact:true}).waitFor();
   const menu=await panel.locator('#ai-effort-options').evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,right:r.right,bottom:r.bottom,width:innerWidth,height:innerHeight};});assert.ok(menu.top>=0&&menu.right<=menu.width&&menu.bottom<=menu.height);await panel.screenshot({path:path.join(output,`effort-${width}.png`)});await panel.keyboard.press('Escape');
  }
@@ -115,6 +134,6 @@ async function checkFeatures(){
  await policy();await app.close();app=null;await launch();assert.equal(await panel.locator('#ai-settings-status').innerText(),'已配置');await open();assert.equal(await panel.locator('#ai-api-key').inputValue(),'');assert.equal(await panel.locator('#ai-protocol-selected').innerText(),'Responses');assert.equal(await panel.locator('#ai-effort-selected').innerText(),'极高（xhigh）');
  await panel.locator('#ai-settings-clear').click();await panel.getByRole('alertdialog').getByRole('button',{name:'取消',exact:true}).click();assert.ok(fs.existsSync(file));
  await panel.locator('#ai-settings-clear').click();await panel.getByRole('alertdialog').getByRole('button',{name:'清除配置',exact:true}).click();await closed();assert.ok(!fs.existsSync(file));assert.equal(await panel.locator('#ai-settings-status').innerText(),'未配置');
- await policy();assert.deepEqual(errors,[]);console.log('Global AI settings UI OK: isolated encryption, reasoning defaults/probe/save/cancel/restart, address binding, errors, shared protocols, cancellation, clear, IPC, 1060/860 hidden layouts.');
+ await policy();assert.deepEqual(errors,[]);console.log('Global AI settings UI OK: model listing/selection/manual entry, isolated encryption, reasoning defaults/probe/save/cancel/restart, address binding, errors, shared protocols, cancellation, clear, IPC, 1060/860 hidden layouts.');
  }finally{if(app)await app.close();fs.rmSync(dir,{recursive:true,force:true});}
 })().catch(error=>{console.error(error);process.exitCode=1;});
