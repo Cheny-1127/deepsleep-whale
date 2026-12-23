@@ -5,6 +5,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const root=path.resolve(__dirname,'../..'),dir=fs.mkdtempSync('/tmp/whale-x-reader-');
 const bootstrap=path.join(dir,'bootstrap.cjs');
 fs.writeFileSync(bootstrap,`const {app,session}=require('electron');app.setPath('userData',${JSON.stringify(dir)});app.on('window-all-closed',()=>{});
+require(${JSON.stringify(path.join(__dirname,'test-window-policy.cjs'))}).installTestWindowPolicy();
 const reader=require(${JSON.stringify(path.join(root,'src/app/x-subscription-reader.cjs'))});
 global.readerWindows=()=>require('electron').BrowserWindow.getAllWindows().length;global.readX=reader.createXSubscriptionReader();global.allowedX=reader.allowedRequest;global.readerMode='posts';global.readerPrefs=[];global.readerRequests=[];
 app.on('browser-window-created',(_event,win)=>{global.readerPrefs.push(win.webContents.getLastWebPreferences());});
@@ -32,6 +33,15 @@ let app;
     good:['https://x.com/thsottiaux','https://abs.twimg.com/script.js'].map(global.allowedX),
     bad:['http://x.com/thsottiaux','https://x.com.evil.test/','https://evil.test/','file:///etc/passwd','https://x.com:444/','https://user:pass@x.com/','https://twimg.com.evil.test/'].map(global.allowedX)
   }));assert.ok(urls.good.every(Boolean));assert.ok(urls.bad.every(v=>!v));
+  const api=await app.evaluate(()=>{
+    const url='https://api.x.com/1.1/guest/activate.json';
+    return {
+      xhr:global.allowedX(url,'xhr'),
+      other:[undefined,'mainFrame','subFrame','script','image','webSocket'].some(type=>global.allowedX(url,type)),
+      invalid:['http://api.x.com/','https://api.x.com.evil.test/','https://api.x.com:444/','https://user@api.x.com/'].some(raw=>global.allowedX(raw,'xhr'))
+    };
+  });
+  assert.deepEqual(api,{xhr:true,other:false,invalid:false});
   const detail=await app.evaluate(async()=>{global.readerMode='detail';return global.readX('thsottiaux');});
   assert.equal(detail[0].text,'完整详情正文');assert.equal(detail[0].truncated,false);
   assert.deepEqual(await app.evaluate(async()=>{global.readerMode='empty';return global.readX('thsottiaux');}),[]);

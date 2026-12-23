@@ -4,11 +4,14 @@ const {xUsername, projectPost, readXDocument, expandXDocument} = require('../cha
 const {fetchAvatar} = require('../channels/subscription-avatar.cjs');
 const PARTITION = 'message-subscriptions-x';
 const unavailable = () => Object.assign(Error('公开页面暂未提供可读取的动态。'), {code:'X_PUBLIC_UNAVAILABLE'});
-function allowedRequest(raw) {
+function allowedRequest(raw, resourceType) {
   try {
     const url = new URL(raw);
-    return url.protocol === 'https:' && !url.username && !url.password && !url.port && (['x.com','www.x.com','twitter.com','www.twitter.com'].includes(url.hostname) ||
-      url.hostname === 'twimg.com' || url.hostname.endsWith('.twimg.com'));
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return false;
+    // X 公开主页通过该域名获取访客身份和动态，仅允许数据请求，不放行导航和脚本。
+    if (url.hostname === 'api.x.com') return resourceType === 'xhr';
+    return ['x.com','www.x.com','twitter.com','www.twitter.com'].includes(url.hostname) ||
+      url.hostname === 'twimg.com' || url.hostname.endsWith('.twimg.com');
   } catch {return false;}
 }
 function createXSubscriptionReader() {
@@ -23,7 +26,7 @@ function createXSubscriptionReader() {
       isolated.setPermissionCheckHandler(() => false);
       isolated.on('will-download', event => event.preventDefault());
       isolated.webRequest.onBeforeRequest({urls:['<all_urls>']}, (details,callback) => callback({cancel:
-        !allowedRequest(details.url) || ['image','media','font'].includes(details.resourceType)}));
+        !allowedRequest(details.url, details.resourceType) || ['image','media','font'].includes(details.resourceType)}));
     }
     const win = new BrowserWindow({width:1000, height:900, show:false, skipTaskbar:true,
       webPreferences:{partition:PARTITION, sandbox:true, contextIsolation:true, nodeIntegration:false,
