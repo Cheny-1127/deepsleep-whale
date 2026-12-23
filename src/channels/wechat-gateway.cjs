@@ -3,6 +3,7 @@ const {randomUUID,createHash}=require('node:crypto');
 const fs=require('node:fs');
 const path=require('node:path');
 const {BASE,incoming,splitText}=require('./wechat-api.cjs');
+const {projectsFor,checkProject}=require('./wechat-workspace.cjs');
 const {fresh,migrate,bindingKey}=require('./wechat-store.cjs');
 const {validateSettings,resolveBinary}=require('../agents/local-agent.cjs');
 const {startWechatAgent}=require('../agents/wechat-agent.cjs');
@@ -53,19 +54,27 @@ function replyParts(text) {
   // 编号也占消息长度；预留空间后再分段，原文和编号一同持久化以供断点重投。
   return splitText(value,1768).map((part,index,all)=>`【结果 ${index+1}/${all.length}】\n\n${part}`);
 }
-function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThreads=listCodexThreads,readThread=readCodexThread,readStatus=readChatStatus,discoverClients=discoverRunningClients,onChange=()=>{},loginDelay=1000,pollDelay=500,questionTimeoutMs=300000,execution,validateAccount=()=>{},loginTokens=()=>[],userInfo,normalizeAvatar}) {
+function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThreads=listCodexThreads,readThread=readCodexThread,readStatus=readChatStatus,discoverClients=discoverRunningClients,onChange=()=>{},loginDelay=1000,pollDelay=500,questionTimeoutMs=300000,workspace,sharedClient,checkHomes=()=>{},execution,validateAccount=()=>{},loginTokens=()=>[],userInfo,normalizeAvatar}) {
   let state,loadError='',status='disconnected',error='',deliveryError='',failedDeliveryId='',deliveryRetryAt=0,deliveryFailures=0,qr=null,loginController,pollController,closed=false,active=null,flushing=false;
   const approvals=new Map(),inputs=new Map();
   const titleReaders=new Map();
   let typing=null,typingQueue=Promise.resolve();
   const menus=new Map(),commands=new Map(),queryContexts=new Map();let queryEpoch=0;
   try {state=migrate(store.load());}catch(e){state=fresh();loadError=e.message;}
+  // 副号会话属于连接本身。联系人菜单、消息投递、问答和审批仍按发送者路由。
+  const sessionKey=sender=>state.isolated?'fixed':bindingKey(state.account.id,sender);
+  if(state.isolated&&!state.bindings.fixed) {
+    const previous=Object.values(state.bindings).filter(item=>item.threadId&&item.transport==='local');
+    const owner=state.bindings[bindingKey(state.account?.id,state.account?.owner)];
+    const fixed=previous.includes(owner)?owner:previous[0];
+    if(fixed)state.bindings={fixed};
+  }
   // 失效凭据与主动暂停不同；重启后仍应引导重新扫码，不能把旧 token 当作可恢复的连接。
   if(state.account?.stale){state.enabled=false;status='expired';error='微信登录已失效，请重新扫码';}
   // 重启只恢复有持久化关联的桌面监听；排队消息和 CLI 任务绝不重新执行。
   for(const job of state.jobs)if(['running','queued','approval','question','recovering'].includes(job.state)){
     if(typeof job.text==='string')job.exchange??={request:job.text};
-    if(job.state!=='queued'&&job.route?.settings?.backend==='codex'&&job.route.transport==='desktop'&&job.route.threadId&&isDesktopCheckpoint(job.checkpoint))job.state='recovering';
+    if(!state.isolated&&job.state!=='queued'&&job.route?.settings?.backend==='codex'&&job.route.transport==='desktop'&&job.route.threadId&&isDesktopCheckpoint(job.checkpoint))job.state='recovering';
     else{
       job.state='interrupted';job.finishedAt=Date.now();job.recoveryNotice=true;
       job.failure={...failureDetails(new AgentError('RECOVERY_UNKNOWN','desktop')),message:'桌宠重启后，原任务的结果跟踪已中断，暂时无法确认执行结果。请到原会话查看。'};
@@ -76,7 +85,7 @@ function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThr
   state.outbox=state.outbox.filter(item=>!item.questionId);
   function jobChat(job,cache) {
     const route=job.route||{},settings=route.settings||{};
-    const binding=state.account?state.bindings[bindingKey(state.account.id,job.sender)]:null;
+    const binding=state.account?state.bindings[sessionKey(job.sender)]:null;
     // 排队消息只继承仍有效的原绑定；已结束但未建立对话的任务不能事后挂到新对话。
     const threadId=route.threadId||(job.state==='queued'&&binding?.id===route.bindingId?binding.threadId:'')||'';
     // 对话标题可重复；聚合键包含客户端和配置目录，防止不同实例的同名对话混在一起。
@@ -84,7 +93,7 @@ function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThr
     const key=createHash('sha256').update(JSON.stringify(identity)).digest('hex');
     if(cache.has(key))return cache.get(key);
     let name=route.threadName||'';
-    if(!closed&&threadId&&settings.backend==='codex') {
+    if(!state.isolated&&!closed&&threadId&&settings.backend==='codex') {
       const home=settings.configHome||'';
       if(!titleReaders.has(home))titleReaders.set(home,createTitleReader(home||undefined));
       const local=titleReaders.get(home).lookup(threadId);
@@ -115,7 +124,7 @@ function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThr
   function canDeleteJob(job){return active?.job!==job&&['completed','failed','interrupted','cancelled'].includes(job.state);}
   function snapshot() {
     const chats=new Map();
-    return {status,error:loadError||error||deliveryError,storageAvailable:store.available(),enabled:state.enabled,
+    return {isolated:Boolean(state.isolated),sessionBound:Boolean(state.isolated&&state.bindings.fixed?.threadId),projects:[...(state.projects||[])],status,error:loadError||error||deliveryError,storageAvailable:store.available(),enabled:state.enabled,
       account:state.account?{id:state.account.id,owner:state.account.owner}:null,
       qr:qr?{image:qr.image,status:qr.status}:null,clients:state.clients.map(item=>({...item})),allowed:[...state.allowed],pending:[...state.pending],
       // 展示全部保留的最近记录，避免高频对话的八条任务挤掉其他对话；不暴露正文或客户端配置。
@@ -302,7 +311,7 @@ function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThr
     const job=state.jobs.find(item=>item.state==='recovering')||state.jobs.find(item=>item.state==='queued');if(!job)return;
     const recovering=job.state==='recovering';
     if(!state.allowed.includes(job.sender)){job.state='cancelled';persist();schedule();return;}
-    const settings={...job.route.settings},key=bindingKey(state.account.id,job.sender),binding=state.bindings[key];
+    const settings={...job.route.settings},key=sessionKey(job.sender),binding=state.bindings[key];
     // 绑定可能已被后续选择替换；只有同一绑定才能继承执行期间新建的会话。
     const session=job.route.threadId||(binding?.id===job.route.bindingId?binding.threadId:'');
     const transport=settings.backend==='codex'&&session?(job.route.transport||(binding?.id===job.route.bindingId?binding.transport:null)||'desktop'):'local';
@@ -310,6 +319,13 @@ function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThr
     const current={job,handle:null};
     try {
       // 拿到跨账号执行锁后，保存失败也必须走统一清理，不能遗留锁或启动未落盘的任务。
+      if(state.isolated) {
+        checkProject(state.projects,settings.cwd);
+        // 仅持有执行锁的任务可以同步配置，避免后续排队消息覆盖运行中的客户端设置。
+        if(!settings.configHome)Object.assign(settings,sharedClient(settings));
+        checkHomes([{...settings,enabled:true}]);
+        if(transport!=='local'||recovering)throw Error('副微信仅支持本地新建会话。');
+      }
       if(session)job.route.threadId=session;
       if(!recovering){job.state='running';job.startedAt=Date.now();}persist();
       active=current;changed();
@@ -479,7 +495,8 @@ function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThr
   async function route(message,valid) {
     const {sender,text}=message;
     let {command,token}=parseCommand(text);
-    const key=bindingKey(state.account.id,sender),binding=state.bindings[key],menu=menuFor(key);
+    const key=sessionKey(sender),menu=menuFor(bindingKey(state.account.id,sender));
+    let binding=state.bindings[key];
     // 回答优先于聊天/客户端菜单，不能把数字答案解释成切换选择或新任务。
     if(command==='/answer'){const match=token.match(/^(\S+)(?:\s+([\s\S]*))?$/);answerInput(sender,match?.[2]||'',match?.[1]);return;}
     if(command==='/question'){const entry=currentInput(sender);if(entry)showQuestion(entry,{details:true});else reply(sender,'当前没有等待你回答的问题。');return;}
@@ -501,12 +518,18 @@ function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThr
     if(menu.choice==='chat'&&/^(?:0|下一页|next)(?:\s|$)/i.test(text.trim())){command='/chats';token=text.trim().replace(/^(?:0|下一页|next)/i,'next');}
     else if(menu.choice&&/^[1-9]\d*$/.test(text.trim())){command='/'+menu.choice;token=text.trim();}
     else if(['project','chat'].includes(menu.choice)&&['下一页','next'].includes(text.trim())){command=menu.choice==='project'?'/projects':'/chats';token='next';}
-    if(command==='/help'){delete menu.choice;reply(sender,HELP);return;}
+    if(command==='/help'){
+      delete menu.choice;
+      reply(sender,state.isolated?'直接发消息即可继续本微信的固定会话。\n'+HELP.slice(HELP.indexOf('/status')):HELP);return;
+    }
+    if(state.isolated&&['/project','/projects','/chat','/chats','/new','/client','/clients'].includes(command)){
+      reply(sender,'副微信只使用一个固定会话，直接发送消息即可。');return;
+    }
     if(command==='/status') {
-      const status=binding?.threadId?await chatStatus(selectedClient(binding),binding.threadId,key):null;
+      const status=!state.isolated&&binding?.threadId?await chatStatus(selectedClient(binding),binding.threadId,key):null;
       if(!valid()||state.bindings[key]!==binding)return;
       const job=[...state.jobs].reverse().find(j=>j.sender===sender);
-      reply(sender,`${selectedClient(binding)?.name||'没有启用的客户端'} · ${binding?.cwd||'尚未选择项目'}\n对话：${binding?.threadId||'下一条任务将新建'}\n会话状态：${status===null?'尚未建立对话':statusLabel(status)}\n最近任务：${job?job.state:'暂无'}${job?.failure?'\n'+job.failure.message:''}\n待投递：${state.outbox.length}`);return;
+      reply(sender,`${selectedClient(binding)?.name||'没有启用的客户端'} · ${binding?.cwd||'尚未选择项目'}\n对话：${binding?.threadId||'下一条任务将新建'}\n会话状态：${!binding?.threadId?'尚未建立对话':state.isolated?'本微信本地会话':statusLabel(status)}\n最近任务：${job?job.state:'暂无'}${job?.failure?'\n'+job.failure.message:''}\n待投递：${state.outbox.length}`);return;
     }
     if(command==='/retry'){deliveryRetryAt=0;void flush();return;}
     if(command==='/stop') {
@@ -556,13 +579,21 @@ function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThr
       clearTimeout(approval.timer);approvals.delete(token);discardPrompt(approval);interactionState(active.job);persist();approval.resolve(command==='/allow');
       reply(sender,command==='/allow'?'已同意本次请求。':'已拒绝本次请求。');changed();return;
     }
+    if(state.isolated&&command.startsWith('/')){reply(sender,'请发送 /help 查看副微信支持的命令。');return;}
+    if(state.isolated&&!binding) {
+      const client=enabledClients()[0],cwd=state.projects[0];
+      if(!client||!cwd){reply(sender,'请先在电脑的微信设置中绑定项目并配置独立的 Codex。');return;}
+      binding={id:randomUUID(),clientId:client.id,cwd,threadId:'',transport:'local',automatic:false};
+    }
     if(command.startsWith('/')){reply(sender,'没认出这条指令。\n查看项目请发送 /projects，查看已有对话请发送 /chats。\n完整说明请发送 /help。');return;}
     if(!binding?.cwd){reply(sender,'先选择要处理的项目或对话：/projects 查看项目；/chats 查看桌面已有对话。也可发送 /project 本机绝对路径。');return;}
     const client=selectedClient(binding);
-    if(!client){reply(sender,'所选实例未启用。请发送 /clients，再用 /client 编号或 /client auto 选择；没有切换账号执行。');return;}
+    if(!client){reply(sender,state.isolated?'固定会话的客户端不可用，请在电脑上检查微信设置。':'所选实例未启用。请发送 /clients，再用 /client 编号或 /client auto 选择；没有切换账号执行。');return;}
+    if(state.isolated){checkProject(state.projects,binding.cwd);checkHomes([client]);}
     const settings=validateSettings({...client,cwd:binding.cwd});
     if((execution?execution.count():state.jobs.filter(j=>['queued','running','approval','question','recovering'].includes(j.state)).length)>=5){reply(sender,'任务队列已满，请等待或停止已有任务。');return;}
     delete menu.choice;
+    if(state.isolated)state.bindings.fixed=binding;
     if(!binding.id)binding.id=randomUUID();
     if(!binding.clientId)binding.clientId=client.id;
     const notifyQueue=(active||execution?.busy())&&!state.jobs.some(job=>job.sender===sender&&job.state==='queued');
@@ -646,7 +677,10 @@ function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThr
             const account={id,token:String(result.bot_token),baseUrl:api.validate(result.baseurl||BASE),owner};
             // 只有管理器校验为同一微信的续接，才允许新机器人 ID 继承旧授权、会话和历史。
             const renewal=validateAccount(id,owner)===true,same=previous?.id===id||renewal;
-            if(!same){const clients=state.clients;state=fresh();state.clients=clients;invalidateQueries();}
+            if(!same){
+              const {clients,isolated,projects}=state;
+              state={...fresh(),clients,...(isolated?{isolated,projects}:{})};invalidateQueries();
+            }
             else if(previous.id!==id){
               // 同一微信换了机器人凭据：保留桌面对话和历史，只迁移路由键，旧游标和上下文不能跨机器人复用。
               for(const sender of state.allowed){const key=bindingKey(previous.id,sender);if(Object.hasOwn(state.bindings,key)){state.bindings[bindingKey(id,sender)]=state.bindings[key];delete state.bindings[key];}}
@@ -677,9 +711,21 @@ function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThr
       else if(name==='cancel-login'){loginController?.abort();loginController=null;qr=null;status='paused';changed();}
       else if(name==='save-clients') {
         if(active||state.jobs.some(j=>['queued','recovering'].includes(j.state)))throw new Error('请先停止或等待任务结束，再修改客户端');
-        const clients=validateClients(value);
-        // 名称和优先级不改变账号身份；更换客户端身份时必须清除旧会话，避免跨账号续接。
+        const clients=validateClients(state.isolated?value?.clients:value);
+        checkHomes(clients);
         const identity=client=>JSON.stringify([client.backend,client.binary,client.configHome,client.profile]);
+        if(state.isolated) {
+          const useDefault=workspace&&value.projects?.length===1&&value.projects[0]==='';
+          const projects=projectsFor(useDefault?[workspace.project]:value.projects),fixed=state.bindings.fixed;
+          if(projects.length!==1||clients.length!==1)throw Error('副微信需要绑定一个项目和一个 Codex 客户端。');
+          if(fixed?.threadId) {
+            const original=state.clients.find(client=>client.id===fixed.clientId);
+            if(!original||projects[0]!==fixed.cwd||clients[0].id!==fixed.clientId||identity(clients[0])!==identity(original))
+              throw Error('副微信已绑定固定会话，不能更换项目或客户端。');
+          } else state.bindings={};
+          state.projects=projects;
+        }
+        // 主号修改客户端身份时清除旧会话。
         for(const binding of Object.values(state.bindings)) {
           const before=state.clients.find(client=>client.id===binding.clientId),after=clients.find(client=>client.id===binding.clientId);
           if(before&&after&&identity(before)!==identity(after)){binding.threadId='';delete binding.threadName;delete binding.transport;binding.id=randomUUID();}
@@ -693,7 +739,10 @@ function createWechatGateway({store,api,makeQr,runAgent=startWechatAgent,listThr
         error='';changed();return '已找到客户端；沿用本机配置，实际登录与服务连接会在首次任务时验证。';
       }
       // 发现操作只返回本机候选项，不启用、不保存，也不启动模型任务。
-      else if(name==='discover-clients')return discoverClients();
+      else if(name==='discover-clients'){
+        if(state.isolated)throw Error('副微信默认跟随主号，也可手动指定 Codex 配置目录。');
+        return discoverClients();
+      }
       else if(name==='enable') {
         if(typeof value!=='boolean')throw new Error('连接设置无效');
         if(value&&!state.account)throw new Error('请先扫码连接微信');

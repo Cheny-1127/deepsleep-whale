@@ -613,7 +613,7 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
     tickPlanner();plannerTimer=setInterval(tickPlanner,1000);
     powerMonitor.on('resume',tickPlanner);
     app.once('before-quit',()=>{clearInterval(plannerTimer);powerMonitor.removeListener('resume',tickPlanner);for(const {notice} of plannerNotifications.values())notice.close();plannerNotifications.clear();});
-    wechat=runtime('wechat',()=>createWechatManager({store:createWechatStore({dataDir,safeStorage}),
+    wechat=runtime('wechat',()=>createWechatManager({dataDir,store:createWechatStore({dataDir,safeStorage}),
       normalizeAvatar:bytes=>avatarFromImage(bytes,nativeImage),
       api:createWechatApi({fetchImpl:(url,options)=>net.fetch(url,options)}),
       makeQr:text=>QRCode.toDataURL(text,{width:256,margin:2,errorCorrectionLevel:'M'}),onChange:broadcast}));

@@ -239,13 +239,14 @@ export function createWechatView() {
   }
   function drawClients() {
     $('clients').replaceChildren();
+    if(latest.isolated&&!draft.length)draft=[{id:'fixed-codex',backend:'codex',enabled:true,name:'Codex',configHome:'',binary:'',profile:''}];
     for(const [index,client]of draft.entries()) {
       const row=element('section',null,'wechat-client');row.dataset.clientId=client.id;
       const head=element('div',null,'wechat-client-head'),toggle=element('label'),checkbox=element('input');checkbox.type='checkbox';checkbox.dataset.field='enabled';checkbox.checked=client.enabled;
       const title=element('strong',null,'wechat-client-title');
-      const updateTitle=name=>{title.textContent=`${name.trim()||'未命名客户端'}（优先级 ${index+1}）`;};updateTitle(client.name);
+      const updateTitle=name=>{title.textContent=latest.isolated?'Codex':`${name.trim()||'未命名客户端'}（优先级 ${index+1}）`;};updateTitle(client.name);
       toggle.append(checkbox,document.createTextNode('启用'));head.append(title,toggle);
-      for(const [text,action,disabled]of [
+      if(!latest.isolated)for(const [text,action,disabled]of [
         ['上移',list=>{[list[index-1],list[index]]=[list[index],list[index-1]];return list;},index===0],
         ['下移',list=>{[list[index+1],list[index]]=[list[index],list[index+1]];return list;},index===draft.length-1],
         ['移除',list=>list.filter(item=>item.id!==client.id),false]
@@ -254,11 +255,18 @@ export function createWechatView() {
       function field(key,label,placeholder='') {const wrapper=element('label',label),input=element('input');input.dataset.field=key;input.value=client[key]||'';input.placeholder=placeholder;
         // 只更新标题文本，保留正在编辑的输入框和光标；排序后由新位置重新生成优先级。
         if(key==='name'){input.required=true;input.maxLength=60;input.addEventListener('input',()=>updateTitle(input.value));}wrapper.append(input);return wrapper;}
+      if(latest.isolated) {
+        row.append(field('configHome','Codex 配置目录（可选）','留空使用主微信的登录和模型'));
+        const advanced=element('details');
+        advanced.append(element('summary','高级选项'),field('binary','可执行文件路径（留空自动检测）'),field('profile','Codex profile（可选）'));
+        row.append(advanced);$('clients').append(row);continue;
+      }
       const identity=element('div',null,'wechat-client-identity');identity.append(field('name','名称'));
       const backendLabel=element('label','客户端'),select=element('select');select.dataset.field='backend';
       for(const [value,label]of [['codex','Codex'],['cursor','Cursor CLI']]){const option=element('option',label);option.value=value;select.append(option);}select.value=client.backend;backendLabel.append(select);identity.append(backendLabel);row.append(identity);
       const details=element('details'),codexFields=element('div');details.append(element('summary','高级选项 · 默认无需填写'),field('binary','可执行文件路径（留空自动检测）','客户端 CLI 的绝对路径'));
-      codexFields.append(field('configHome','Codex 配置目录（留空沿用本机默认）','例如：/Users/you/.codex'),field('profile','Codex profile（可选）','已有配置中的 profile 名称'));
+      codexFields.append(field('configHome','Codex 配置目录（留空沿用本机默认）','例如：/Users/you/.codex'));
+      codexFields.append(field('profile','Codex profile（可选）','已有配置中的 profile 名称'));
       codexFields.hidden=client.backend!=='codex';select.addEventListener('change',()=>{codexFields.hidden=select.value!=='codex';});details.append(codexFields);row.append(details);
       if(client.backend==='cursor')row.append(element('p','Cursor 需要已登录的 CLI，使用 Ask 模式；已有编辑器对话不在 Codex 列表中。','wechat-hint'));
       $('clients').append(row);
@@ -292,7 +300,8 @@ export function createWechatView() {
     }
   }
   $('settings').addEventListener('input',()=>{dirty=true;render(latest);});
-  $('settings').addEventListener('submit',event=>{event.preventDefault();void act('save-clients',readDraft());});
+  $('settings').addEventListener('submit',event=>{event.preventDefault();const clients=readDraft();
+    void act('save-clients',latest.isolated?{clients,projects:[$('projects').value.trim()]}:clients);});
   for(const backend of ['codex','cursor'])$('add-'+backend).addEventListener('click',()=>editClients(list=>[...list,{id:'client-'+crypto.randomUUID(),name:backend==='codex'?'Codex '+(list.length+1):'Cursor CLI',backend,enabled:true,binary:'',configHome:'',profile:''}]));
   for(const name of ['login','retry','cancel-login'])$(name).addEventListener('click',()=>void act(name));
   // 重试沿用已保存的登录凭据，只重启接收轮询，不进入扫码流程。
@@ -362,7 +371,7 @@ export function createWechatView() {
     for(const [name,id]of Object.entries(panels)){
       $(id).hidden=name!==tab;const button=$('tab-'+name);button.setAttribute('aria-selected',String(name===tab));button.tabIndex=name===tab?0:-1;
     }
-    if(tab==='clients'&&latest&&!discovery&&!busy)void act('discover-clients');
+    if(tab==='clients'&&latest&&!latest.isolated&&!discovery&&!busy)void act('discover-clients');
   }
   function openSettings(tab=settingsTab){if(!$('settings-dialog').open)$('settings-dialog').showModal();showSettingsTab(tab);}
   $('open-settings').addEventListener('click',()=>openSettings(latest?.pending.length?'contacts':settingsTab));
@@ -393,17 +402,18 @@ export function createWechatView() {
   function contactName(data,user) {return data.contactNames&&Object.hasOwn(data.contactNames,user)?data.contactNames[user]:user===data.account?.owner?'我自己（扫码账号）':`联系人 ${[...data.allowed,...data.pending].indexOf(user)+1}`;}
   function render(data) {
     if(!data)return;
+    latest=data;
     const switched=connectionId!==data.selectedConnectionId,bound=Boolean(data.account);
     if(switched) {
       // 每个连接保留自己的客户端草稿；切换账号不覆盖未保存配置或带入上个账号的任务正文。
-      if(connectionId)connectionDrafts.set(connectionId,{draft:readDraft(),dirty});
+      if(connectionId)connectionDrafts.set(connectionId,{draft:readDraft(),projects:$('projects').value,dirty});
       connectionId=data.selectedConnectionId;const saved=connectionDrafts.get(connectionId);
+      $('projects').value=saved?.projects??'';
       dirty=Boolean(saved?.dirty);draft=saved?.draft||data.clients.map(client=>({...client}));clientKey='';
       rowsKey='';jobsKey='';selectedChat='';selectedTask='';detailVersion++;taskDetails.clear();taskRows.clear();chatRows.clear();chatPages.clear();$('jobs').replaceChildren();
       discovery=null;discoveryKey='';discoveryError='';drawClients();
     }
     if(switched){$('name-dialog').close();$('avatar-dialog').close();$('settings-dialog').close();for(const dialog of $('view').querySelectorAll('.ui-confirm-dialog[open]'))dialog.close();}
-    latest=data;
     const connections=data.connections||[];
     const nextConnectionsKey=JSON.stringify([connections,data.selectedConnectionId]);
     if(nextConnectionsKey!==connectionsKey){
@@ -427,14 +437,17 @@ export function createWechatView() {
         }
         const identity=element('span',null,'wechat-account-identity'),copy=element('span',null,'wechat-account-copy');
         const avatarButton=element('button',null,'wechat-account-avatar');avatarButton.type='button';avatarButton.dataset.connectionAvatar=item.id;
-        avatarButton.setAttribute('aria-label',`查看及更新${item.name}的头像`);avatarButton.setAttribute('aria-haspopup','dialog');avatarButton.title='查看及更新头像';
+        const switchLabel=`切换到${item.name}`;
+        avatarButton.setAttribute('aria-label',selected?`查看及更新${item.name}的头像`:switchLabel);
+        if(selected)avatarButton.setAttribute('aria-haspopup','dialog');
+        avatarButton.title=selected?'查看及更新头像':switchLabel;
         if(item.avatar){const avatar=element('img',null,'ui-avatar');avatar.src=item.avatar;avatar.alt='';avatarButton.append(avatar);}else avatarButton.textContent=Array.from(item.nickname||item.name)[0]||'微';
-        avatarButton.addEventListener('click',async()=>{if(item.id!==latest.selectedConnectionId&&!await act('select-connection',item.id))return;showAvatar(item.id);});
-        const remarkValue=element('span',item.name);remarkValue.dataset.editConnectionName='remark';remarkValue.title='点击修改备注名';
+        if(selected)avatarButton.addEventListener('click',()=>showAvatar(item.id));
+        const remarkValue=element('span',item.name);remarkValue.dataset.editConnectionName='remark';remarkValue.title=selected?'点击修改备注名':switchLabel;
         name.append(element('span','备注名：','wechat-account-label'),remarkValue);copy.append(name);
         if(item.nickname){
           const nickname=element('small',null,'wechat-account-field wechat-hint'),value=element('span',item.nickname);
-          value.dataset.editConnectionName='nickname';value.title='点击修改昵称';
+          value.dataset.editConnectionName='nickname';value.title=selected?'点击修改昵称':switchLabel;
           nickname.append(element('span','昵　称：','wechat-account-label'),value);copy.append(nickname);
         }
         identity.append(copy);button.append(identity);
@@ -442,31 +455,36 @@ export function createWechatView() {
         if(selected)statusBlock.append(statusDetails);
         const attention=[item.taskCount?`${item.taskCount} 个任务`:null,item.pendingCount?`${item.pendingCount} 位待授权`:null,item.outboxCount?`${item.outboxCount} 条待投递`:null].filter(Boolean).join(' · ');
         if(attention)statusBlock.append(element('small',attention,'wechat-account-attention'));
-        button.addEventListener('click',async event=>{
+        if(selected)button.addEventListener('click',event=>{
           const edit=event.target.closest('[data-edit-connection-name]')?.dataset.editConnectionName;
-          if(item.id!==latest.selectedConnectionId&&!await act('select-connection',item.id))return;
           if(edit)editConnectionName(edit);
         });
         const card=element('section',null,'ui-card wechat-connection-card'),heading=element('div',null,'wechat-connection-heading');
         const main=element('div',null,'wechat-account-main');main.append(avatarButton,button,statusBlock);
         card.dataset.selected=String(selected);card.setAttribute('aria-label',item.name);heading.append(main);card.append(heading);
         if(selected){heading.append(toolbar);card.append(settings);mounted=true;}
+        else card.addEventListener('click',()=>void act('select-connection',item.id));
         $('connections').append(card);
       }
       if(!mounted){settings.prepend(toolbar,statusDetails);$('connections').append(settings);}
       if(focused)[...$('connections').querySelectorAll('[data-connection-id]')].find(button=>button.dataset.connectionId===focused)?.focus();
       else if(editing)active.focus({preventScroll:true});
     }
-    const nextClientKey=JSON.stringify(data.clients);
+    const nextClientKey=JSON.stringify([data.clients,data.projects]);
+    const isolated=Boolean(data.isolated);
+    $('project-field').hidden=!isolated;
+    $('check').closest('.wechat-discovery').hidden=isolated;
+    $('fixed-help').hidden=!isolated;
+    for(const id of ['add-cursor','add-codex','client-intro','priority-hint','desktop-help','desktop-hint','project-step','project-help'])$(id).hidden=isolated;
     // 主进程持续广播任务状态，不能因此覆盖用户尚未保存的客户端配置。
-    if(!dirty&&nextClientKey!==clientKey){clientKey=nextClientKey;draft=data.clients.map(client=>({...client}));drawClients();}
+    if(!dirty&&nextClientKey!==clientKey){clientKey=nextClientKey;$('projects').value=(data.projects||[]).join('\n');draft=data.clients.map(client=>({...client}));drawClients();}
     const enabled=data.clients.filter(client=>client.enabled);
     const connectionName=data.connectionName||connections.find(item=>item.id===data.selectedConnectionId)?.name||'当前微信';
-    $('settings-scope').textContent=`当前管理：${connectionName}。此处配置只影响这个微信。`;
+    $('settings-scope').textContent=`当前管理：${connectionName}（${isolated?'副微信':'主微信'}）。此处配置只影响这个微信。`;
     $('open-settings').textContent=data.pending.length?`微信设置 · ${data.pending.length} 位待授权`:'微信设置';
-    $('client-summary').textContent=enabled.length?`新对话默认使用 ${enabled[0].name}`:'未启用客户端，暂不能执行任务';
-    $('client-scope').textContent=`仅用于「${connectionName}」。已有对话继续使用原客户端，新对话使用下方第一个已启用客户端。`;
-    $('task-scope').textContent=connectionName;$('users-scope').textContent=`仅管理「${connectionName}」的本机操作权限，其他微信的授权独立保留。`;
+    $('client-summary').textContent=isolated&&enabled.length?(data.sessionBound?'已绑定固定会话':'等待首条消息'):enabled.length?`新对话默认使用 ${enabled[0].name}`:'未启用客户端，暂不能执行任务';
+    $('client-scope').textContent=isolated?'默认沿用主微信的登录和模型，工作目录、规则和会话独立。首次发消息后锁定项目和客户端配置。':`仅用于「${connectionName}」。已有对话继续使用原客户端，新对话使用下方第一个已启用客户端。`;
+    $('task-scope').textContent=connectionName;$('users-scope').textContent=isolated?'所有已授权联系人共用同一个会话，可能看到彼此的对话内容。只授权可信联系人。':`仅管理「${connectionName}」的本机操作权限，其他微信的授权独立保留。`;
     $('users-summary').textContent=`${data.allowed.length} 位已授权${data.pending.length?` · ${data.pending.length} 位待授权`:''}`;
     const working=data.jobs.find(job=>data.active?.id===job.id)||data.jobs.find(job=>['running','approval','question','recovering'].includes(job.state)),queued=data.jobs.filter(job=>job.state==='queued').length;
     $('activity').textContent=[working?`${jobs[working.state]} · ${contactName(data,working.sender)}`:'',queued?`${queued} 个任务排队中`:'',data.outbox?`${data.outbox} 条消息待投递`:''].filter(Boolean).join(' · ');
@@ -475,12 +493,12 @@ export function createWechatView() {
     $('error').hidden=!error;$('error').textContent=error;
     $('feedback').hidden=!$('feedback').textContent||$('settings-dialog').open;
     $('settings-feedback').textContent=$('feedback').textContent;$('settings-feedback').hidden=!$('feedback').textContent;
-    $('account').textContent=data.account?`机器人：${data.account.id}`:'扫码绑定机器人账号后，用微信给它发送 /projects。';
+    $('account').textContent=data.account?`机器人：${data.account.id}`:isolated?'扫码后直接发送文字即可。':'扫码绑定机器人账号后，用微信给它发送 /projects。';
     $('owner').textContent=data.account?.owner?`扫码账号：${data.account.owner}`:'';
     const loggingIn=data.status==='logging-in'||Boolean(data.qr);
     const canRetryConnection=bound&&data.enabled&&!loggingIn&&['disconnected','reconnecting','error'].includes(data.status);
     // 连接中已有状态文字与加载图标，仅在有原因或恢复操作时补充说明，避免重复提示。
-    $('connection-state').textContent=loggingIn?`请用要接入的微信扫描二维码，完成「${connectionName}」的连接。`:!bound?`「${connectionName}」尚未扫码。扫码后即可通过这个微信发送任务。`:data.status==='expired'?'登录已失效，请重新登录恢复连接。':!data.enabled?'接收已暂停，恢复后继续接收这个微信的消息。':data.status==='reconnecting'?'连接暂时中断，正在自动重连，也可重试连接。':canRetryConnection?'连接暂时不可用，请查看下方提示或重试连接。':data.status!=='connected'?'':!enabled.length?'微信已连接；尚未启用客户端，请先设置客户端。':'';
+    $('connection-state').textContent=loggingIn?`请用要接入的微信扫描二维码，完成「${connectionName}」的连接。`:!bound?`「${connectionName}」尚未扫码。扫码后请确认客户端设置。`:data.status==='expired'?'登录已失效，请重新登录恢复连接。':!data.enabled?'接收已暂停，恢复后继续接收这个微信的消息。':data.status==='reconnecting'?'连接暂时中断，正在自动重连，也可重试连接。':canRetryConnection?'连接暂时不可用，请查看下方提示或重试连接。':data.status!=='connected'?'':!enabled.length?'微信已连接；尚未启用客户端，请先设置客户端。':'';
     $('status-details').hidden=!$('connection-state').textContent;
     // 二维码独占下方空间；普通连接提示留在名称旁，健康连接不产生空白说明行。
     $('connection-panel').hidden=!data.qr;
@@ -509,6 +527,7 @@ export function createWechatView() {
     for(const input of $('name-form').querySelectorAll('input,button'))input.disabled=busy;
     const locked=busy||Boolean(data.active)||data.jobs.some(job=>['queued','recovering'].includes(job.state));
     for(const input of $('settings').querySelectorAll('input,select,button'))input.disabled=locked||input.dataset.edge==='true';
+    if(data.sessionBound)for(const input of $('settings').querySelectorAll('input:not([type=checkbox])'))input.disabled=true;
     $('check').disabled=busy;
     $('add-codex').disabled=locked||draft.length>=12;$('add-cursor').disabled=locked||draft.length>=12;
     drawDiscovered(locked);

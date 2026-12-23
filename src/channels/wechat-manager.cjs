@@ -3,6 +3,7 @@ const {randomUUID}=require('node:crypto');
 const {createWechatGateway}=require('./wechat-gateway.cjs');
 const {fresh,migrate}=require('./wechat-store.cjs');
 const {profileText,userProfile}=require('./wechat-profile.cjs');
+const {isolate,checkHomes,workspaceFor,provision,prepareSharedClient}=require('./wechat-workspace.cjs');
 const LIMIT=8;
 const liveStates=new Set(['queued','running','approval','question','recovering']);
 function displayName(value='') {
@@ -10,7 +11,7 @@ function displayName(value='') {
   return value.trim();
 }
 
-function createWechatManager({store,onChange=()=>{},...options}) {
+function createWechatManager({store,dataDir,onChange=()=>{},...options}) {
   let records=[],selected='',loadError='',storageError='',closed=false,started=false,locked=false;
   const gateways=new Map();
   try {
@@ -18,9 +19,11 @@ function createWechatManager({store,onChange=()=>{},...options}) {
     if(value.version===3) {
       if(!Array.isArray(value.connections)||!value.connections.length||value.connections.length>LIMIT)throw Error('微信多账号数据格式无法识别，原文件已保留');
       const ids=new Set(),bots=new Set();
-      records=value.connections.map(item=>{
+      records=value.connections.map((item,index)=>{
         if(!item||typeof item.id!=='string'||!item.id||ids.has(item.id))throw Error('微信连接标识重复或缺失，原文件已保留');
         ids.add(item.id);const state=migrate(item.state);
+        // 仅首次升级按接入顺序识别主号，解绑主号不会让副号获得桌面访问权。
+        if(index>0&&!state.isolated)isolate(state,{legacy:true});
         if(state.account) {
           if(typeof state.account.id!=='string'||!state.account.id||bots.has(state.account.id))throw Error('微信账号重复或缺失，原文件已保留');
           bots.add(state.account.id);
@@ -61,11 +64,19 @@ function createWechatManager({store,onChange=()=>{},...options}) {
     }
   };
   function attach(record) {
+    if(dataDir&&record.state.isolated) {
+      try {
+        record.workspace=workspaceFor(dataDir,record.id);
+        provision(record.state,record.workspace);
+      }catch{record.setupError='无法创建副微信工作目录，请检查小屋数据目录权限。';}
+    }
     const checkOwner=sender=>{
       if(!records.includes(record)||!record.state.enabled||record.state.account?.stale||record.state.account?.owner!==sender||!record.state.allowed.includes(sender))throw Error('仅扫码账号本人可以修改用户信息。');
     };
     // 子网关只读写自己的状态副本；由管理器统一加密落盘，避免覆盖另一账号或删除共享文件。
-    const gateway=createWechatGateway({...options,execution:{...execution,acquire:job=>execution.acquire(record.id,job)},
+    const gateway=createWechatGateway({...options,workspace:record.workspace,
+      sharedClient:client=>prepareSharedClient(record.workspace,records,client),
+      checkHomes:clients=>checkHomes(records,record,clients),execution:{...execution,acquire:job=>execution.acquire(record.id,job)},
       userInfo:{read:sender=>{checkOwner(sender);return {...userProfile(record.profile),remark:record.name||''};},
         update:(sender,field,value)=>{
           checkOwner(sender);let patch;
@@ -98,7 +109,7 @@ function createWechatManager({store,onChange=()=>{},...options}) {
   function snapshot() {
     const current=gateways.get(selected)?.snapshot()||{status:'error',error:loadError,storageAvailable:store.available(),enabled:false,account:null,qr:null,clients:[],allowed:[],pending:[],jobs:[],active:null,outbox:0};
     const name=record=>record.name||record.profile?.nickname||`微信 ${records.indexOf(record)+1}`,record=records.find(item=>item.id===selected);
-    return {...current,error:loadError||storageError||current.error,selectedConnectionId:selected,connectionLimit:LIMIT,connectionName:record?name(record):'当前微信',profile:userProfile(record?.profile),contactNames:{...record?.contactNames},
+    return {...current,error:loadError||storageError||record?.setupError||current.error,selectedConnectionId:selected,connectionLimit:LIMIT,connectionName:record?name(record):'当前微信',profile:userProfile(record?.profile),contactNames:{...record?.contactNames},
       // 只汇总其他微信的任务和待处理数量；原始备注单独返回，避免回退后的显示名覆盖昵称优先级。
       // 正文、联系人身份与配置仍只下发当前账号。
       connections:records.map(record=>{const value=gateways.get(record.id).snapshot();return {id:record.id,name:name(record),remark:record.name||'',...userProfile(record.profile),account:value.account,status:value.status,enabled:value.enabled,taskCount:value.jobs.filter(job=>liveStates.has(job.state)).length,pendingCount:value.pending.length,outboxCount:value.outbox};})};
@@ -114,8 +125,7 @@ function createWechatManager({store,onChange=()=>{},...options}) {
         const empty=records.find(record=>!record.state.account);
         if(empty){choose(empty.id);return snapshot();}
         if(records.length>=LIMIT)throw Error('最多连接 8 个微信，请先解绑不再使用的账号。');
-        // 新账号沿用已保存的客户端配置，之后各自修改；不复制联系人授权、会话和待投递内容。
-        const state=fresh();state.clients=structuredClone(records.find(record=>record.id===selected).state.clients);
+        const state=isolate(fresh());
         const record={id:'wechat-'+randomUUID(),state},items=[...records,record];save(items,record.id);records=items;selected=record.id;attach(record);onChange();return snapshot();
       }
       // 所有页面操作冻结连接 ID，切换界面或迟到响应都不能把操作发给另一个微信。
@@ -157,7 +167,7 @@ function createWechatManager({store,onChange=()=>{},...options}) {
         // 仅停止并移除目标账号；最后一个账号解绑后保留空连接和客户端配置，方便重新扫码。
         await gateway.action('enable',false);
         let items=records.filter(item=>item!==record),selection=selected===id?items[0]?.id:selected;
-        if(!items.length){const state=fresh();state.clients=structuredClone(record.state.clients);items=[{id:'wechat-'+randomUUID(),state}];selection=items[0].id;}
+        if(!items.length){const state=fresh();if(!record.state.isolated)state.clients=structuredClone(record.state.clients);items=[{id:'wechat-'+randomUUID(),state}];selection=items[0].id;}
         save(items,selection);records=items;selected=selection;gateway.close();gateways.delete(id);
         for(const item of items)if(!gateways.has(item.id))attach(item);
         onChange();return snapshot();

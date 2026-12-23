@@ -36,7 +36,7 @@ test('adding and scanning a second connection preserves the original account and
   assert.deepEqual(reboot.saved.connections.map(c=>c.state.account.id),['bot-a','bot-b']);
 });
 
-function pair(){const a=connected(),b=connected();b.account={id:'bot-b',owner:'owner',token:'secret-b'};b.bindings={[bindingKey('bot-b','owner')]:{...Object.values(a.bindings)[0],id:'b-binding'}};return {version:3,selectedConnectionId:'a',connections:[{id:'a',state:a},{id:'b',state:b}]};}
+function pair(){const a=connected(),b=connected();b.isolated=true;b.projects=[process.cwd()];b.clients[0].configHome=require('node:path').resolve('test');b.account={id:'bot-b',owner:'owner',token:'secret-b'};b.bindings={[bindingKey('bot-b','owner')]:{...Object.values(a.bindings)[0],id:'b-binding'}};return {version:3,selectedConnectionId:'a',connections:[{id:'a',state:a},{id:'b',state:b}]};}
 
 test('settings only exposes user information and saves nickname and remark for the originating WeChat',async t=>{
   const h=harness(t,pair());h.manager.start();
@@ -340,4 +340,116 @@ test('display names persist independently without changing identity, authorizati
   assert.deepEqual(reboot.saved,before);
   const malformed=pair();malformed.connections[0].contactNames=[];const invalid=harness(t,malformed);
   await assert.rejects(invalid.manager.action('add-connection'),/备注名格式/);assert.deepEqual(invalid.saved,malformed);
+});
+
+test('secondary WeChat starts empty, uses only bound projects and cannot read desktop history',async t=>{
+  const path=require('node:path'),main=connected(),calls=[];
+  main.clients[0].configHome=path.resolve('src');
+  const query=async()=>{calls.push('desktop');throw Error('unexpected desktop access');};
+  const h=harness(t,main,{listThreads:query,readThread:query,readStatus:query,discoverClients:query});
+  h.manager.start();
+  const draft=await h.manager.action('add-connection'),id=draft.selectedConnectionId;
+  assert.equal(draft.isolated,true);assert.deepEqual(draft.clients,[]);assert.deepEqual(draft.projects,[]);
+  await assert.rejects(h.action(id,'discover-clients'),/手动/);
+  const projects=[process.cwd()],client={...main.clients[0],configHome:path.resolve('test')};
+  const save=patch=>h.action(id,'save-clients',{projects,clients:[{...client,...patch}]});
+  await assert.rejects(save({configHome:''}),/单独/);
+  await assert.rejects(save({backend:'cursor'}),/只能使用 Codex/);
+  await assert.rejects(save({configHome:main.clients[0].configHome}),/共用/);
+  await save({});
+  await assert.rejects(h.action('wechat-legacy','save-clients',[client]),/共用/);
+  await h.action(id,'login');await until(()=>h.manager.snapshot().account);
+  assert.deepEqual(h.manager.snapshot().projects,projects);
+  for(const text of ['/chats','/chat 1','/project '+path.resolve('src'),'/new '+path.resolve('src'),'/projects','/clients','/client auto','/new','第一条'])h.push('bot-b',text,text);
+  await until(()=>h.runs.length===1);
+  const run=h.runs[0];assert.equal(run.options.text,'第一条');assert.equal(run.options.settings.configHome,client.configHome);
+  assert.equal(run.options.settings.cwd,process.cwd());assert.equal(run.options.session,undefined);
+  run.options.onSession('own-thread');run.resolve('done');
+  await until(()=>!h.manager.snapshot().active);
+  h.push('bot-b','local-status','/status');await until(()=>h.saved.connections[1].state.outbox.some(item=>item.parts.join('').includes('本微信本地会话'))||h.sent.some(item=>item.text.includes('本微信本地会话')));
+  h.push('bot-b','follow','继续');await until(()=>h.runs.length===2);
+  assert.equal(h.runs[1].options.session,'own-thread');assert.equal(h.runs[1].options.transport,'local');
+  h.runs[1].resolve('done');await until(()=>!h.manager.snapshot().active);
+  await assert.rejects(h.action(id,'save-clients',{projects:[path.resolve('src')],clients:[client]}),/固定会话/);
+  await assert.rejects(save({profile:'new-profile'}),/固定会话/);
+  assert.equal(h.saved.connections[1].state.bindings.fixed.threadId,'own-thread');
+  await h.action('wechat-legacy','forget');
+  const reboot=harness(t,h.saved);
+  assert.equal(reboot.manager.snapshot().isolated,true);assert.deepEqual(calls,[]);
+});
+
+test('upgrading a secondary connection quarantines shared desktop bindings and pending results',async t=>{
+  const initial=pair(),state=initial.connections[1].state;
+  delete state.isolated;delete state.projects;initial.selectedConnectionId='b';
+  Object.values(state.bindings)[0].threadId='old-desktop';
+  state.jobs=[{id:'old-job',state:'completed'}];state.outbox=[{text:'old-reply'}];
+  const h=harness(t,initial),snapshot=await h.manager.action('select-connection','b');
+  assert.equal(snapshot.isolated,true);assert.deepEqual(snapshot.clients,[]);assert.deepEqual(snapshot.jobs,[]);
+  assert.equal(snapshot.outbox,0);assert.deepEqual(h.saved.connections[1].state.bindings,{});
+  assert.deepEqual(h.saved.connections[1].state.previousWorkspace.outbox,state.outbox);
+  assert.deepEqual(h.saved.connections[0].state,initial.connections[0].state);
+});
+
+test('one fixed session survives concurrent senders, removal, restart, re-scan and failed resume',async t=>{
+  const initial=pair();initial.selectedConnectionId='b';
+  const state=initial.connections[1].state;state.allowed.push('friend');state.bindings={};
+  const h=harness(t,initial);h.manager.start();
+  h.push('bot-b','first','你好');h.push('bot-b','second','一起聊','friend');
+  await until(()=>h.saved.connections[1].state.jobs.length===2);
+  assert.equal(h.runs.length,1);assert.equal(h.runs[0].options.session,undefined);
+  h.runs[0].options.onSession('only');h.runs[0].resolve('第一条完成');
+  await until(()=>h.runs.length===2);
+  assert.equal(h.runs[1].options.session,'only');h.runs[1].resolve('第二条完成');
+  await until(()=>!h.manager.snapshot().active);
+  await h.action('b','remove-user','friend');
+  await h.action('b','delete-chat',h.manager.snapshot().jobs[0].chat.key);
+  assert.equal(h.manager.snapshot().jobs.length,0);h.manager.close();
+  const reboot=harness(t,h.saved);reboot.manager.start();
+  reboot.push('bot-b','third','继续');await until(()=>reboot.runs.length===1);
+  assert.equal(reboot.runs[0].options.session,'only');reboot.runs[0].cancel();
+  await until(()=>!reboot.manager.snapshot().active);
+  reboot.nextBot='bot-renewed';await reboot.action('b','login');
+  await until(()=>reboot.manager.snapshot().account.id==='bot-renewed');
+  for(const text of ['/new','/chat 1','/client auto','/project 1','1'])reboot.push('bot-renewed',text,text);
+  await until(()=>reboot.runs.length===2);
+  assert.equal(reboot.runs[1].options.text,'1');assert.equal(reboot.runs[1].options.session,'only');
+  assert.equal(reboot.manager.snapshot().sessionBound,true);
+});
+
+test('empty scanned secondary follows primary login and model while keeping rules, project and session private',async t=>{
+  const fs=require('node:fs'),path=require('node:path'),{parse}=require('smol-toml');
+  const dataDir=fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(),'whale-secondary-')));
+  t.after(()=>fs.rmSync(dataDir,{recursive:true,force:true}));
+  const main=path.join(dataDir,'main');fs.mkdirSync(main);
+  fs.writeFileSync(path.join(main,'auth.json'),'synthetic-login');
+  fs.writeFileSync(path.join(main,'AGENTS.md'),'primary-only');
+  fs.writeFileSync(path.join(main,'config.toml'),'model="first"\ndeveloper_instructions="primary-only"\n[mcp_servers.private]\ncommand="unused"');
+  const initial=pair();initial.selectedConnectionId='b';initial.connections[0].state.clients[0].configHome=main;
+  Object.assign(initial.connections[1].state,{clients:[],projects:[],bindings:{}});
+  const h=harness(t,initial,{dataDir});h.manager.start();
+  const snapshot=h.manager.snapshot(),project=snapshot.projects[0];
+  assert.equal(snapshot.clients[0].configHome,'');assert.ok(fs.statSync(project).isDirectory());
+  fs.writeFileSync(path.join(project,'AGENTS.md'),'secondary-only');
+  h.push('bot-b','first','你好');await until(()=>h.runs.length===1);
+  const settings=h.runs[0].options.settings,home=settings.configHome;
+  assert.equal(settings.cwd,project);assert.notEqual(home,main);
+  assert.equal(fs.readlinkSync(path.join(home,'auth.json')),path.join(main,'auth.json'));
+  assert.equal(fs.existsSync(path.join(home,'AGENTS.md')),false);
+  const config=()=>({...parse(fs.readFileSync(path.join(home,'config.toml'),'utf8'))});
+  assert.deepEqual(config(),{model:'first'});
+  h.runs[0].options.onSession('fixed');h.runs[0].resolve('ok');await until(()=>!h.manager.snapshot().active);
+  fs.writeFileSync(path.join(main,'config.toml'),'model="second"\nmodel_reasoning_effort="high"');
+  h.push('bot-b','next','继续');await until(()=>h.runs.length===2);
+  assert.equal(h.runs[1].options.session,'fixed');assert.deepEqual(config(),{model:'second',model_reasoning_effort:'high'});
+  assert.equal(fs.readFileSync(path.join(project,'AGENTS.md'),'utf8'),'secondary-only');
+  assert.ok(!JSON.stringify(h.saved).includes('synthetic-login'));
+  h.runs[1].resolve('ok');await until(()=>!h.manager.snapshot().active);
+  const draft=await h.manager.action('add-connection');
+  assert.notEqual(draft.projects[0],project);
+  const override=path.join(dataDir,'custom');fs.mkdirSync(override);
+  await h.action(draft.selectedConnectionId,'save-clients',{projects:[''],clients:[{...draft.clients[0],configHome:override}]});
+  h.nextBot='bot-c';await h.action(draft.selectedConnectionId,'login');await until(()=>h.manager.snapshot().account);
+  h.push('bot-c','custom','你好');await until(()=>h.runs.length===3);
+  assert.equal(h.runs[2].options.settings.configHome,override);
+  assert.deepEqual(fs.readdirSync(override),[]);
 });

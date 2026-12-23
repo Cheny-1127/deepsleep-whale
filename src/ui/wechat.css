@@ -5,6 +5,8 @@
 .wechat-account-card > .section-heading { justify-content: space-between; margin-bottom: 12px; }
 .wechat-connections { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .wechat-connection-card { margin: 0; min-width: 0; container-type: inline-size; }
+.wechat-connection-card[data-selected="false"] { cursor: pointer; }
+.wechat-connection-card[data-selected="false"]:hover { background: var(--ui-selected); }
 .wechat-connection-card[data-selected="true"] { border-color: var(--ui-accent); }
 .wechat-connection-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; }
 .wechat-account-main { display: grid; grid-template-columns: 40px fit-content(180px) minmax(100px, 1fr); align-items: center; gap: 14px; min-width: 0; }
