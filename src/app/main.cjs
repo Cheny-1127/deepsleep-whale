@@ -58,7 +58,7 @@ app.setPath('userData', dataDir);
 app.setName('鲸鱼娘');
 if (!app.requestSingleInstanceLock()) { app.quit(); } else {
   const archeryConnection=createArcheryConnection({dataDir});
-  const gitlabReviews=createGitlabReviews({readConnection:archeryConnection.readGitlab,openExternal:url=>shell.openExternal(url)});
+  const gitlabReviews=createGitlabReviews({settingsFile:path.join(dataDir,'gitlab-reviewers.json'),readConnection:archeryConnection.readGitlab,openExternal:url=>shell.openExternal(url)});
   const largeDetailConfirmation=createLargeDetailConfirmation();
   const archeryConfirmation=createArcheryConfirmation({getWindow:sender=>BrowserWindow.fromWebContents(sender),confirmLarge:largeDetailConfirmation.request});
   let bridge,wechat,mail,archery,quota,groupUsage,keyUsage,keyGroups,petQuota,subscriptions;
@@ -485,6 +485,7 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
     if(!modules.enabled('archery')&&name!=='snapshot')return {error:'工单列表已关闭，请先开启'};
     try{
       if(name==='gitlab-reviews')return {value:await gitlabReviews.list(value)};
+      if(name==='gitlab-save-reviewers')return {value:gitlabReviews.saveReviewers(value)};
       if(name==='gitlab-request')return {value:await gitlabReviews.requestReview(value,(items,reviewers)=>archeryConfirmation.request(event.sender,items,{operation:name,reviewers}))};
       if(name==='gitlab-detail')return {value:await gitlabReviews.detail(value)};
       if(name==='gitlab-open')return {value:await gitlabReviews.open(value)};

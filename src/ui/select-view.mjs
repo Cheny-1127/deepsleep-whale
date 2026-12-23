@@ -9,8 +9,8 @@ export function createSelectView({picker,trigger,options,label,onChange,multiple
     selected=value;disabled=blocked;items=next;
     trigger.setAttribute('aria-disabled',String(disabled));
     const chosen=items.filter(item=>isSelected(item.value));
-    label.textContent=chosen.length>1?`${chosen[0].label} +${chosen.length-1}`:chosen[0]?.label||placeholder;
-    trigger.title=multiple?chosen.map(item=>item.label).join('、')||placeholder:chosen[0]?.description||label.textContent;
+    label.textContent=chosen.map(item=>item.label).join('、')||placeholder;
+    trigger.title=multiple?label.textContent:chosen[0]?.description||label.textContent;
     if(disabled)close();
     const nextKey=JSON.stringify(items);
     // 高频状态刷新只更新选中和禁用属性；选项未变时保留 DOM，避免打断键盘焦点。

@@ -2,11 +2,11 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {createGitlabReviews}=require('../src/channels/gitlab-reviews.cjs');
 const mr={author:{username:'other'},project_id:9,iid:1,sha:'a'.repeat(40),state:'opened',references:{full:'team/code!1'},source_branch:'feat',target_branch:'main',title:'新功能',reviewers:[]};
-function fixture(){
+function fixture(settingsFile){
   const saved={url:'https://example.test/gitlab',token:'test-only-secret',username:'cy'};
   const f={saved,posts:[],detail:mr,allowed:true,opened:[]};
   const reply=data=>new Response(JSON.stringify(data));
-  f.api=createGitlabReviews({readConnection:()=>({...saved}),openExternal:url=>f.opened.push(url),fetchImpl:async(raw,options)=>{
+  f.api=createGitlabReviews({settingsFile,readConnection:()=>({...saved}),openExternal:url=>f.opened.push(url),fetchImpl:async(raw,options)=>{
     const url=new URL(raw),path=url.pathname;
     if(options.method==='POST'){f.posts.push(url);return f.post?f.post():reply({user_has_approved:true});}
     if(path.endsWith('/user'))return reply({id:2,username:'cy'});
@@ -105,7 +105,7 @@ test('own requests send one card for the confirmed selection and block stale or 
   assert.deepEqual(refreshed.reviewers,['甲','乙','丙']);
   assert.ok(!JSON.stringify(refreshed).includes('ou_first'));
   keys=refreshed.items.map(item=>item.key);
-  for(const reviewers of [[],['甲','甲'],['陌生人']]){
+  for(const reviewers of [undefined,['甲','甲'],['陌生人']]){
     await assert.rejects(api.requestReview(keys,()=>({reviewers})),/请选择/);
   }
   await assert.rejects(api.requestReview(keys,()=>{
@@ -124,6 +124,9 @@ test('own requests send one card for the confirmed selection and block stale or 
   assert.deepEqual(posts[0].body.match(/<at id=.*?><\/at>/g),['<at id=ou_changed></at>','<at id=ou_second></at>']);
   assert.deepEqual(card.elements.flatMap(el=>el.actions||[]).map(button=>button.url),
     [1,2].map(iid=>`https://example.test/team/code/-/merge_requests/${iid}`));
+  keys=(await api.list(1)).items.map(item=>item.key);
+  assert.equal(await api.requestReview(keys,()=>({reviewers:[]})),true);
+  assert.doesNotMatch(posts[1].body,/<at |审核人：/);
 });
 
 test('mixed list separates owners from approvers even when GitLab permits self approval',async()=>{
@@ -140,4 +143,31 @@ test('mixed list separates owners from approvers even when GitLab permits self a
   assert.deepEqual((await f.api.list()).items.map(row=>row.iid),[5]);
   f.listItems=[{...mr,author:null}];
   assert.equal((await f.api.list()).failed,1);
+});
+
+test('reviewers persist by account, bot and member ID, including an explicit empty choice',async t=>{
+  const fs=require('node:fs'),path=require('node:path');
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'mr-choice-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'reviewers.json');
+  const bot={webhook:'https://example.test/bot',reviewers:{甲:'ou_first',乙:'ou_second',丙:'ou_third'}};
+  const first=fixture(file);first.saved.feishu=bot;
+  assert.deepEqual((await first.api.list()).selectedReviewers,[]);
+  first.api.saveReviewers(['甲','丙']);
+  assert.deepEqual((await first.api.list(2)).selectedReviewers,['甲','丙']);
+  assert.doesNotMatch(fs.readFileSync(file,'utf8'),/ou_first|甲|https:|test-only-secret/);
+  const next=fixture(file);next.saved.feishu=bot;
+  assert.deepEqual((await next.api.list()).selectedReviewers,['甲','丙']);
+  next.saved.feishu={...bot,webhook:'https://example.test/other'};
+  assert.throws(()=>next.api.saveReviewers(['乙']),/配置已变化/);
+  assert.deepEqual((await next.api.list()).selectedReviewers,[]);
+  next.saved.feishu=bot;next.saved.url='https://example.test/other';
+  assert.deepEqual((await next.api.list()).selectedReviewers,[]);
+  next.saved.url=first.saved.url;
+  next.saved.feishu={...bot,reviewers:{甲:'ou_other',新名:'ou_third'}};
+  assert.deepEqual((await next.api.list()).selectedReviewers,['新名']);
+  next.api.saveReviewers([]);
+  assert.equal((await next.api.list()).noReviewer,true);
+  next.saved.feishu={...bot,reviewers:{新名:'ou_third'}};
+  assert.deepEqual((await next.api.list()).selectedReviewers,[]);
 });

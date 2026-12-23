@@ -24,7 +24,7 @@ export function createArcheryView() {
       if(request.operation==='gitlab-request'){
         const items=request.item;
         reviewers=[...pickedReviewers];
-        if((request.reviewers?.length&&!reviewers.length)||reviewers.some(name=>!request.reviewers?.includes(name)))return;
+        if((request.reviewers?.length&&!reviewers.length&&!noReviewer)||reviewers.some(name=>!request.reviewers?.includes(name)))return;
         confirmed=await confirmAction({owner:$('gitlab'),title:`发送 ${items.length} 条 MR 到飞书群？`,
           message:(reviewers.length?`将在群里提醒 ${reviewers.join('、')}`:'未指定审核人，将发送普通群卡片。')+'\n\n'+
             items.map(item=>`${item.project} !${item.iid} · ${item.draft?'草稿 · ':''}${item.title}\n${item.source} → ${item.target}`).join('\n\n'),
@@ -53,7 +53,7 @@ export function createArcheryView() {
     }catch{/* 弹窗无法展示时按取消处理，不保留待确认请求。 */}finally{
       if(confirmationToken===request.token)confirmationToken=null;
       // 只回传本次令牌与明确确认结果；账号、工单编号及权限由主进程再次检查。
-      try{await invoke('confirm-approval',{token:request.token,confirmed,...(confirmed&&reviewers.length?{reviewers}:{}),...(confirmed&&reason?{remark:reason.value.trim()}:{})});}catch{}
+      try{await invoke('confirm-approval',{token:request.token,confirmed,...(confirmed&&request.operation==='gitlab-request'?{reviewers}:{}),...(confirmed&&reason?{remark:reason.value.trim()}:{})});}catch{}
     }
   });
   window.whale.onArcheryLargeConfirmation?.(async request=>{
@@ -329,10 +329,17 @@ export function createArcheryView() {
   let reviewPage=1,reviewBusy=false;
   const selected=new Map(),send=$('gitlab-send');
   const picker=$('gitlab-reviewers');
-  let candidates=[],pickedReviewers=[],reviewerError='';
+  let candidates=[],pickedReviewers=[],noReviewer=false,reviewerError='';
   const reviewerSelect=createSelectView({picker,trigger:$('reviewer-trigger'),label:$('reviewer-selected'),
     options:$('reviewer-options'),multiple:true,placeholder:'选择审核人',
-    onChange:names=>{pickedReviewers=candidates.filter(name=>names.includes(name));updateSelection();}});
+    onChange:names=>{
+      // 空字符串只用于下拉框的“无”，实际发送和存储均使用空名单。
+      const clear=names.includes('')&&!noReviewer;
+      pickedReviewers=clear?[]:candidates.filter(name=>names.includes(name));
+      noReviewer=!pickedReviewers.length;
+      updateSelection();
+      void invoke('gitlab-save-reviewers',pickedReviewers).catch(reviewError);
+    }});
   $('reviewer-config').addEventListener('click',async()=>{
     reviewerSelect.close();
     const locate=await confirmAction({owner:$('gitlab'),title:'飞书审核人配置',
@@ -342,8 +349,10 @@ export function createArcheryView() {
   });
   function updateSelection(){
     $('reviewer-config').hidden=candidates.length>0;
-    reviewerSelect.render({items:candidates.map(name=>({value:name,label:name})),value:pickedReviewers,disabled:reviewBusy});
-    send.disabled=reviewBusy||!selected.size||Boolean(reviewerError)||(candidates.length>0&&!pickedReviewers.length);
+    const options=candidates.map(name=>({value:name,label:name}));
+    if(candidates.length)options.unshift({value:'',label:'无'});
+    reviewerSelect.render({items:options,value:noReviewer?['']:pickedReviewers,disabled:reviewBusy});
+    send.disabled=reviewBusy||!selected.size||Boolean(reviewerError)||(candidates.length>0&&!pickedReviewers.length&&!noReviewer);
     send.textContent=`请求审核（${selected.size}）`;
   }
   send.addEventListener('click',async()=>{
@@ -445,7 +454,7 @@ export function createArcheryView() {
   async function loadReviews(page){
     if(reviewBusy)return;
     reviewBusy=true;reviewError(null);
-    selected.clear();candidates=[];pickedReviewers=[];reviewerError='';updateSelection();
+    selected.clear();candidates=[];pickedReviewers=[];noReviewer=false;reviewerError='';updateSelection();
     $('gitlab-refresh').disabled=$('gitlab-previous').disabled=$('gitlab-next').disabled=true;
     $('gitlab-feedback').textContent='';
     $('gitlab-heading').hidden=true;
@@ -455,7 +464,7 @@ export function createArcheryView() {
       const result=await invoke('gitlab-reviews',page);
       reviewPage=result.page;
       candidates=result.reviewers||[];reviewerError=result.reviewerError||'';
-      if(candidates.length===1)pickedReviewers=[...candidates];
+      pickedReviewers=result.selectedReviewers||[];noReviewer=Boolean(result.noReviewer);
       if(reviewerError)reviewError(Error(reviewerError));
       $('gitlab-list').replaceChildren(...result.items.map(reviewRow));
       $('gitlab-heading').hidden=!result.items.length;

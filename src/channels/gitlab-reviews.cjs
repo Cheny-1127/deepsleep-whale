@@ -1,6 +1,7 @@
 'use strict';
 const {reviewCard,sendReview,reviewContacts}=require('./feishu-review.cjs');
-const {randomUUID}=require('node:crypto');
+const fs=require('node:fs');
+const {createHash,randomUUID}=require('node:crypto');
 const {createGitlabClient,gitlabUrl}=require('../reports/gitlab.cjs');
 
 function conflictStatus(mr){
@@ -14,11 +15,37 @@ function eligible(status){
   return status.approved!==true&&status.user_can_approve&&!status.user_has_approved;
 }
 
-function createGitlabReviews({readConnection,openExternal,fetchImpl}){
+const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const reviewerScope=saved=>digest([saved.url,saved.username,saved.feishu?.webhook]);
+
+function createGitlabReviews({readConnection,openExternal,fetchImpl,settingsFile}){
   const rows=new Map();
   let busy=false,generation=0;
-  let reviewerConfig;
-  function clear(){generation++;rows.clear();reviewerConfig=undefined;}
+  // 按账号和群机器人记住选择，仅落盘摘要，不保存姓名、飞书 ID 或连接凭据。
+  let reviewerConfig,scope,preferences={};
+  if(settingsFile&&fs.existsSync(settingsFile)){
+    try{
+      const data=JSON.parse(fs.readFileSync(settingsFile,'utf8'));
+      if(!data||typeof data!=='object'||Array.isArray(data)||!Object.values(data).every(Array.isArray))throw Error();
+      preferences=data;
+    }catch{} // 偏好损坏时沿用首次选择规则，不影响手动选人。
+  }
+  function saveReviewers(names){
+    const saved=readConnection();
+    if(scope!==reviewerScope(saved)||reviewerConfig!==JSON.stringify(saved.feishu?.reviewers))throw Error('审核人配置已变化，请刷新后重新选择。');
+    const contacts=reviewContacts(saved.feishu?.reviewers);
+    if(!Array.isArray(names)||names.length>contacts.length)throw Error('审核人选择无效。');
+    const selected=contacts.filter(contact=>names.includes(contact.name));
+    if(selected.length!==names.length)throw Error('审核人选择无效。');
+    const next={...preferences,[scope]:selected.map(contact=>digest([scope,contact.id]))};
+    try{
+      fs.writeFileSync(settingsFile+'.tmp',JSON.stringify(next),{mode:0o600});
+      fs.renameSync(settingsFile+'.tmp',settingsFile);
+    }catch{throw Error('未能保存审核人选择，请重试。');}
+    preferences=next;
+    return true;
+  }
+  function clear(){generation++;rows.clear();reviewerConfig=scope=undefined;}
   function current(key){
     const saved=readConnection(),item=rows.get(key);
     if(!item||saved.url!==item.host||saved.username!==item.username)throw Error('列表或账号已更新，请刷新后重试。');
@@ -59,10 +86,16 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl}){
       if(stamp!==generation)throw Error('GitLab 读取已取消。');
       for(const item of items)rows.set(item.key,item);
       reviewerConfig=JSON.stringify(saved.feishu?.reviewers);
-      let reviewers=[],reviewerError='';
-      try{reviewers=reviewContacts(saved.feishu?.reviewers).map(contact=>contact.name);}
-      catch(error){reviewerError=error.message;}
-      return {items,failed,page:result.page,hasMore:result.hasMore,username:saved.username,reviewers,reviewerError};
+      scope=reviewerScope(saved);
+      let reviewers=[],selectedReviewers=[],noReviewer=false,reviewerError='';
+      try{
+        const contacts=reviewContacts(saved.feishu?.reviewers);
+        reviewers=contacts.map(contact=>contact.name);
+        const previous=preferences[scope];
+        noReviewer=contacts.length>0&&previous?.length===0;
+        selectedReviewers=contacts.filter(contact=>previous?previous.includes(digest([scope,contact.id])):contacts.length===1).map(contact=>contact.name);
+      }catch(error){reviewerError=error.message;}
+      return {items,failed,page:result.page,hasMore:result.hasMore,username:saved.username,reviewers,selectedReviewers,noReviewer,reviewerError};
     }finally{busy=false;}
   }
   async function open(key){
@@ -125,7 +158,7 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl}){
       if(!choice)return false;
       const names=Array.isArray(choice.reviewers)?choice.reviewers:[];
       const reviewers=contacts.filter(contact=>names.includes(contact.name));
-      if((contacts.length&&!reviewers.length)||reviewers.length!==names.length)throw Error('请选择已配置的飞书审核人。');
+      if((contacts.length&&!Array.isArray(choice.reviewers))||reviewers.length!==names.length)throw Error('请选择已配置的飞书审核人。');
       const card=reviewCard(items,reviewers);
       if(Buffer.byteLength(JSON.stringify(card))>19000)throw Error('卡片内容过长，请减少所选 MR。');
       const client=createGitlabClient({...saved,fetchImpl});
@@ -149,6 +182,6 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl}){
       return true;
     }finally{busy=false;}
   }
-  return {list,detail,open,approve,requestReview,clear};
+  return {list,detail,open,approve,requestReview,saveReviewers,clear};
 }
 module.exports={createGitlabReviews};

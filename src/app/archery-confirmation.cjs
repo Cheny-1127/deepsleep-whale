@@ -38,7 +38,7 @@ function createArcheryConfirmation({getWindow=()=>null,timeoutMs=5*60*1000,confi
       pending.finish({confirmed:true,remark:value.remark.trim()});
     }else if(value.confirmed&&pending.preview.operation==='gitlab-request'&&pending.preview.reviewers?.length){
       const names=value.reviewers;
-      if(!Array.isArray(names)||!names.length||names.length>pending.preview.reviewers.length||
+      if(!Array.isArray(names)||names.length>pending.preview.reviewers.length||
         new Set(names).size!==names.length||names.some(name=>!pending.preview.reviewers.includes(name)))return false;
       pending.finish({reviewers:names});
     }else pending.finish(value.confirmed);

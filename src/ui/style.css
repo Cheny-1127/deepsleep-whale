@@ -338,11 +338,17 @@ button.archery-message:focus-visible{outline:2px solid var(--ui-accent);outline-
 .archery-pending .ui-tabs{margin:0;padding:0;border:0}
 #archery-gitlab-refresh{margin-left:auto}
 #archery-gitlab-count:not(:empty){display:inline-block;padding:1px 6px;border-radius:12px;font-size:11px;background:var(--ui-surface);font-variant-numeric:tabular-nums}
-#archery-gitlab-reviewers{margin-left:auto;width:144px}
-#archery-gitlab-reviewers .ui-select-menu{left:auto;right:0;min-width:180px}
+#archery-gitlab-reviewers{margin-left:auto;width:max-content;min-width:116px;max-width:208px}
+#archery-reviewer-trigger,#archery-gitlab-send{height:var(--ui-control-height);align-items:center;display:flex}
+#archery-reviewer-options .ui-menu-item{padding-inline:7px}
+#archery-reviewer-options .ui-select-check{display:grid;place-items:center;width:14px}
+#archery-gitlab-reviewers .ui-select-menu{left:0;right:auto;width:100%}
 #archery-reviewer-config[hidden]{display:none}
 .mr-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:8px 0}
 .mr-toolbar #archery-gitlab-status{margin:0;flex:1;min-width:160px}
+@container (max-width: 510px){
+  .mr-toolbar #archery-gitlab-status{flex-basis:100%}
+}
 .mr-row:has(.mr-select:checked){background:var(--ui-selected);color:var(--ui-accent)}
 #archery-gitlab-send{white-space:nowrap}
 .mr-row input.mr-select{justify-self:center;width:18px;height:18px;min-height:0;accent-color:var(--ui-accent);cursor:pointer}
