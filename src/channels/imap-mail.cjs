@@ -100,7 +100,7 @@ function createImapMail({Client=ImapFlow,parse=source=>PostalMime.parse(source)}
 }
 
 // 接收器管理加密缓存、去重和轮询；暂停保留缓存，关闭时清除内存中的账号与正文。
-function createMailReceiver({store,imap=createImapMail(),onNew=()=>{},intervalMs=60000}={}) {
+function createMailReceiver({store,imap=createImapMail(),onNew=()=>{},intervalMs=60000,clock={now:()=>Date.now(),setTimeout,clearTimeout}}={}) {
   let saved={version:1,enabled:false,config:null,seen:[]},messages=[],state='disconnected',error='',lastChecked=null,hasMore=false;
   // 版本号使暂停、重连后的旧异步结果失效；flight 防止重复同步并发写缓存。
   let timer,closed=false,version=0,flight=null;
@@ -124,8 +124,8 @@ function createMailReceiver({store,imap=createImapMail(),onNew=()=>{},intervalMs
   function snapshot(){const config=saved.config;return {state,error,enabled:saved.enabled,email:config?.email||'',
     config:config?{type:config.type,email:config.email,host:config.host,port:config.port,limit:config.limit,hasPassword:true}:null,
     messages:messages.map(item=>({...item})),lastChecked,hasMore,cacheCount:saved.cache?.details.length||0,busy:Boolean(flight)};}
-  function clearTimer(){clearTimeout(timer);timer=null;}
-  function schedule(){clearTimer();if(!closed&&saved.enabled){timer=setTimeout(()=>void refresh().catch(()=>{}),intervalMs);timer.unref?.();}}
+  function clearTimer(){clock.clearTimeout(timer);timer=null;}
+  function schedule(delay=intervalMs){clearTimer();if(!closed&&saved.enabled){timer=clock.setTimeout(()=>void refresh().catch(()=>{}),delay);timer.unref?.();}}
   function abortAll(){for(const controller of controllers)controller.abort();}
   async function request(method,config,value) {
     const controller=new AbortController();controllers.add(controller);
@@ -170,7 +170,7 @@ function createMailReceiver({store,imap=createImapMail(),onNew=()=>{},intervalMs
         // 扩大保留数量会读到更早的邮件，仅更高的新 UID 才触发新邮件提醒。
         const lastUid=Math.max(0,...[...seen].map(id=>Number(id.split(':')[1])));
         const fresh=recent.filter(item=>!seen.has(item.id)&&Number(item.id.split(':')[1])>lastUid);
-        const cache={messages:recent,details:same?(saved.cache?.details||[]).filter(item=>ids.has(item.id)):[],lastChecked:Date.now(),hasMore:Boolean(result.hasMore)||result.messages.length>target.limit};
+        const cache={messages:recent,details:same?(saved.cache?.details||[]).filter(item=>ids.has(item.id)):[],lastChecked:clock.now(),hasMore:Boolean(result.hasMore)||result.messages.length>target.limit};
         const next={version:1,enabled:true,config:target,uidValidity:result.uidValidity,seen:[...new Set([...recent.map(item=>item.id),...seen])].slice(0,1000),removedIds:[...removed],cache};
         // 先保存列表，再补齐正文；断网或单封读取失败时仍有可用的本地列表。
         store.save(next);saved=next;messages=recent;hasMore=cache.hasMore;lastChecked=cache.lastChecked;
@@ -247,6 +247,12 @@ function createMailReceiver({store,imap=createImapMail(),onNew=()=>{},intervalMs
     }
     throw new Error('不支持的邮箱操作。');
   }
-  return {snapshot,action,start(){if(saved.enabled)void refresh().catch(()=>{});},close(){closed=true;version++;clearTimer();abortAll();messages=[];saved={version:1,enabled:false,config:null,seen:[]};}};
+  function start(){
+    if(closed||!saved.enabled||flight||timer!=null)return;
+    const age=lastChecked===null?Infinity:clock.now()-lastChecked;
+    if(age>=0&&age<intervalMs){state='cached';schedule(intervalMs-age);}
+    else void refresh().catch(()=>{});
+  }
+  return {snapshot,action,start,close(){closed=true;version++;clearTimer();abortAll();messages=[];saved={version:1,enabled:false,config:null,seen:[]};}};
 }
 module.exports={createMailReceiver,createImapMail,validateConfig,MAX_SOURCE,PRESETS};

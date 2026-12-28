@@ -60,7 +60,7 @@ export function createMailView() {
     }
     deleteButton.hidden=!selected;
     $('empty').hidden=Boolean(data.messages.length);
-    $('empty').textContent=data.state==='connected'?'收件箱暂无邮件。':`连接后显示最近 ${limit} 封邮件。`;
+    $('empty').textContent=data.lastChecked!=null||data.state==='connected'?'收件箱暂无邮件。':`连接后显示最近 ${limit} 封邮件。`;
     $('limit').hidden=!data.hasMore;
     $('limit').textContent=`仅展示最近 ${limit} 封。两次收取间超过 ${limit} 封的新邮件可能无法完整提醒，请在原邮箱查看完整邮件。`;
   }

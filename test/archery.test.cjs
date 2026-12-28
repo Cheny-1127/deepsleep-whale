@@ -13,7 +13,7 @@ function fixture(t,options={}) {
   const receiver=createArcheryPending({clock,readConfig:()=>{if(config instanceof Error)throw config;return config;},
     createClient:()=>{const client={closed:0,close(){this.closed++;},pending(page,options){calls.push({page,...options});return request(page,options);},reject(id,options){rejectionCalls.push({id,...options});return approval(id,options);},execute(id,options){executionCalls.push({id,...options});return approval(id,options);},approve(id,options){approvalCalls.push({id,...options});return approval(id,options);},detail(id,options){detailCalls.push({id,...options});return detail(id,options);}};clients.push(client);return client;},
     confirmLargeDetail:async item=>{largeConfirmations.push(item);return largeConfirm(item);},
-    confirmApproval:async item=>{confirmations.push(item);return confirm(item);},settingsFile:options.settingsFile,initialReview:options.initialReview});
+    confirmApproval:async item=>{confirmations.push(item);return confirm(item);},settingsFile:options.settingsFile,initialReview:options.initialReview,cache:options.cache});
   t.after(()=>receiver.close());
   return {enableExecution(){config={...config,accountKey:config.accountKey||config.fingerprint,fingerprint:config.fingerprint+'-list',canList:true};},receiver,jobs,calls,clients,confirmations,approvalCalls,rejectionCalls,executionCalls,detailCalls,largeConfirmations,setDetail:fn=>detail=fn,setLargeConfirm:fn=>largeConfirm=fn,setConfirm:fn=>confirm=fn,setApproval:fn=>approval=fn,setNow:value=>now=value,setConfig:value=>config=value,setRequest:fn=>request=fn,
     async fire(){assert.equal(jobs.size,1);const job=[...jobs][0];assert.equal(job.ms,INTERVAL_MS);jobs.delete(job);now+=job.ms;job.fn();await tick();}};
@@ -830,4 +830,49 @@ test('history requests filter both MCP order types by server status and reject m
   }
   const calls=fs.readFileSync(trace,'utf8').trim().split('\n').map(JSON.parse).filter(item=>item.method==='tools/call');
   assert.deepEqual(calls.map(r=>r.params),['work_order_list','export_order_list'].map(name=>({name,arguments:{page:1,page_size:20,status:'workflow_finish'}})));
+});
+
+test('fresh DMS startup skips MCP until the original deadline, including an empty list',async t=>{
+  const options={initialReview:'pending',cache:require('../src/channels/archery-cache.cjs').createArcheryCache()};
+  const first=fixture(t,options);await first.receiver.action('refresh');first.receiver.close();
+  const f=fixture(t,options);f.setNow(61000);f.receiver.start();await tick();
+  assert.equal(f.receiver.snapshot().items[0].id,566);assert.equal(f.receiver.snapshot().state,'cached');
+  assert.equal(f.clients.length,0);assert.equal([...f.jobs][0].ms,240000);
+  assert.equal(f.receiver.snapshot().canApprove,false);
+  f.setRequest(async()=>response(1,{items:[]}));
+  f.setNow(301000);[...f.jobs][0].fn();await tick();
+  assert.equal(f.calls.length,1);assert.equal(f.receiver.snapshot().items.length,0);
+  f.receiver.close();
+  const next=fixture(t,options);next.setNow(310000);next.receiver.start();await tick();
+  assert.equal(next.clients.length,0);assert.equal(next.receiver.snapshot().lastChecked,301000);
+  await next.receiver.action('refresh');assert.equal(next.calls.length,1);
+  const other=fixture(t,options);other.setNow(320000);other.setConfig({fingerprint:'account-b'});
+  other.receiver.start();assert.deepEqual(other.receiver.snapshot().items,[]);await tick();assert.equal(other.calls.length,1);
+});
+
+test('expired DMS startup revalidates once in the background and retains the old page on failure',async t=>{
+  const options={initialReview:'pending',cache:require('../src/channels/archery-cache.cjs').createArcheryCache()};
+  const first=fixture(t,options);await first.receiver.action('refresh');first.receiver.close();
+  const f=fixture(t,options);f.setNow(301000);let reject;
+  f.setRequest(()=>new Promise((_,fail)=>{reject=fail;}));
+  f.receiver.start();f.receiver.start();await tick();
+  assert.equal(f.calls.length,1);assert.equal(f.receiver.snapshot().refreshing,true);
+  assert.equal(f.receiver.snapshot().items[0].id,566);assert.equal(f.receiver.snapshot().canApprove,false);
+  reject(Error('offline'));await tick();
+  assert.equal(f.receiver.snapshot().state,'error');assert.equal(f.receiver.snapshot().lastChecked,1000);
+  assert.equal(f.receiver.snapshot().items[0].id,566);assert.equal(f.receiver.snapshot().canApprove,false);
+  assert.equal(f.jobs.size,1);
+});
+
+test('cached DMS details load lazily and writes require a new list and separate confirmation',async t=>{
+  const options={initialReview:'pending',cache:require('../src/channels/archery-cache.cjs').createArcheryCache()};
+  const first=fixture(t,options);await first.receiver.action('refresh');first.receiver.close();
+  const f=fixture(t,options);f.receiver.start();
+  await f.receiver.action('detail',566);assert.equal(f.calls.length,0);assert.equal(f.detailCalls.length,1);
+  assert.equal(f.receiver.snapshot().canApprove,false);
+  await f.receiver.action('approve',566);assert.equal(f.calls.length,1);
+  assert.equal(f.confirmations.length,1);assert.equal(f.approvalCalls.length,0);
+  const stale=fixture(t,options);stale.receiver.start();stale.setRequest(async()=>response(1,{items:[]}));
+  await assert.rejects(stale.receiver.action('approve',566),/工单状态已变化/);
+  assert.equal(stale.confirmations.length,0);assert.equal(stale.approvalCalls.length,0);
 });

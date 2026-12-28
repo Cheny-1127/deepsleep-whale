@@ -23,7 +23,7 @@ let app;
   app=await electron.launch({executablePath:require('electron'),args:[bootstrap],env:{...process.env,WHALE_DATA_DIR:dir,CODEX_HOME:dir,WHALE_CODEX_BIN:bin,WHALE_CURSOR_HOME:dir}});
   const errors=[];app.on('window',page=>page.on('pageerror',error=>errors.push(error.message)));
   await app.firstWindow();let panel;
-  for(let i=0;i<100;i++){panel=app.windows().find(page=>page.url().endsWith('/index.html'));if(panel)break;await new Promise(resolve=>setTimeout(resolve,50));}
+  for(let i=0;i<100;i++){panel=app.windows().find(page=>page.url().split('?')[0].endsWith('/index.html'));if(panel)break;await new Promise(resolve=>setTimeout(resolve,50));}
   assert.ok(panel);await panel.locator('#nav-mail').click();
   assert.ok(await panel.locator('#home-view').isHidden());assert.ok(await panel.locator('#wechat-view').isHidden());
   assert.equal(await panel.locator('#mail-authorize').count(),0,'Open Platform app authorization must be removed');
@@ -56,7 +56,7 @@ let app;
   fs.mkdirSync(path.join(root,'out'),{recursive:true});
   // 仅检查邮箱配置的尺寸和展开交互，账号和密码仍使用隔离夹具。
   for(const width of [760,860,1060]){
-    await app.evaluate(({BrowserWindow},width)=>{const win=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/index.html'));win.setMinimumSize(640,600);win.setSize(width,900);},width);
+    await app.evaluate(({BrowserWindow},width)=>{const win=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().split('?')[0].endsWith('/index.html'));win.setMinimumSize(640,600);win.setSize(width,900);},width);
     const layout=await panel.evaluate(()=>{
       const rect=id=>document.getElementById(id).getBoundingClientRect(),card=document.querySelector('.mail-config-card').getBoundingClientRect();
       return {width:innerWidth,height:card.height,tops:['mail-email','mail-type','mail-message-limit'].map(id=>rect(id).top),limitWidth:rect('mail-message-limit').width,overflow:document.querySelector('main').scrollWidth>document.querySelector('main').clientWidth};
@@ -113,7 +113,7 @@ let app;
   assert.equal(await panel.locator('#mail-detail h2').count(),0,'正文不重复显示邮件标题');
   assert.equal(await panel.locator('.mail-message-row[data-selected="true"] > #mail-delete').count(),1,'删除图标属于选中的邮件行');
   for(const width of [760,1060]){
-    await app.evaluate(({BrowserWindow},width)=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/index.html')).setSize(width,900),width);
+    await app.evaluate(({BrowserWindow},width)=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().split('?')[0].endsWith('/index.html')).setSize(width,900),width);
     const heading=await panel.locator('.mail-message-row[data-selected="true"]').boundingBox(),trash=await panel.locator('#mail-delete').boundingBox();
     assert.ok(trash.x+trash.width<=heading.x+heading.width+1);assert.ok(trash.y>=heading.y);
     await panel.screenshot({path:path.join(root,`out/mail-delete-${width}.png`),fullPage:true});

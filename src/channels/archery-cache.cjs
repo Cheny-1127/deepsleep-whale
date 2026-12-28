@@ -10,6 +10,59 @@ function cleanDetail(value){
   for(const field of FIELDS){if(value[field]!==undefined&&typeof value[field]!=='string')throw Error('invalid_cache');detail[field]=value[field]||'';}
   return detail;
 }
+// 摘要与 SQL 分开写入，每个工单类型只保留两个分段的最近一页。
+function createListCache(dataDir,safeStorage,available){
+  const file=dataDir&&path.join(dataDir,'archery-lists.enc'),limit=4*1024*1024;
+  const lists=new Map(),slot=key=>key.orderType+':'+key.reviewFilter;
+  function clean(record){
+    const {account,fingerprint,orderType,reviewFilter,lastChecked,items}=record;
+    if(!account||typeof account!=='string'||!fingerprint||typeof fingerprint!=='string'||
+      !['work_order','export_order'].includes(orderType)||!['pending','reviewed'].includes(reviewFilter)||
+      !Number.isSafeInteger(lastChecked)||lastChecked<0||!Array.isArray(items)||items.length>20)throw Error('invalid_list');
+    const rows=items.map(item=>{
+      if(!Number.isSafeInteger(item.id)||item.id<1||item.orderType!==orderType)throw Error('invalid_order');
+      const row={id:item.id,orderType,reviewable:item.reviewable===true};
+      for(const field of ['title','submitter','instance','database','status','createdAt']){
+        if(typeof item[field]!=='string'||item[field].length>2000)throw Error('invalid_field');
+        row[field]=item[field];
+      }
+      return row;
+    });
+    return {account,fingerprint,orderType,reviewFilter,lastChecked,items:rows};
+  }
+  if(file&&fs.existsSync(file))try{
+    if(!available()||fs.statSync(file).size>limit*2)throw Error();
+    const data=JSON.parse(safeStorage.decryptString(fs.readFileSync(file)));
+    if(data.version!==1||!Array.isArray(data.lists)||data.lists.length>4)throw Error();
+    for(const record of data.lists.map(clean))lists.set(slot(record),record);
+  }catch{lists.clear();} // 摘要可重新获取，损坏或无法解密时视为未命中。
+  function save(){
+    if(!file)return;
+    try{
+      if(!available())return;
+      const text=JSON.stringify({version:1,lists:[...lists.values()]});
+      if(Buffer.byteLength(text)>limit)return;
+      fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
+      fs.writeFileSync(file+'.tmp',safeStorage.encryptString(text),{mode:0o600});
+      fs.chmodSync(file+'.tmp',0o600);fs.renameSync(file+'.tmp',file);
+    }catch{} // 持久化失败仍可使用内存，不影响真实读取或工单操作。
+  }
+  return {
+    get(key){
+      const record=lists.get(slot(key));
+      return record&&record.account===key.account&&record.fingerprint===key.fingerprint?clean(record):null;
+    },
+    set(key,lastChecked,items){
+      const record=clean({...key,lastChecked,items});
+      lists.set(slot(key),record);save();
+    },
+    invalidate(orderType){
+      let changed=false;
+      for(const [id,record] of lists)if(record.orderType===orderType){lists.delete(id);changed=true;}
+      if(changed)save();
+    }
+  };
+}
 function createArcheryCache({dataDir,safeStorage}={}){
   const file=dataDir&&path.join(dataDir,'archery-details.enc'),entries=new Map();let warning='',blocked=false;
   // 同编号可存在于不同服务器或账号，缓存键必须同时包含账号身份与工单编号。
@@ -46,6 +99,7 @@ function createArcheryCache({dataDir,safeStorage}={}){
   }
   load();
   return {
+    lists:createListCache(dataDir,safeStorage,available),
     has:(account,id)=>entries.has(key(account,id)),
     get(account,id){
       const name=key(account,id),record=entries.get(name);if(!record)return null;

@@ -237,3 +237,24 @@ test('saved credentials are revealed only by an explicit account-matched action 
   assert.ok(!JSON.stringify(f.receiver.snapshot()).includes(config.password));
   assert.deepEqual(fs.readFileSync(path.join(f.dir,'mail.enc')),before,'revealing must not rewrite the encrypted record');
 });
+
+test('mail startup uses the remaining interval, refreshes expired mail once and preserves offline messages',async t=>{
+  const f=fixture(t);await f.receiver.action('connect',config);
+  const checked=f.receiver.snapshot().lastChecked;f.receiver.close();
+  let now=checked+20000,calls=0,job;
+  const clock={now:()=>now,setTimeout(fn,ms){return job={fn,ms};},clearTimeout(){job=null;}};
+  const imap={...f.imap,list:async()=>{calls++;return f.imap.list();}};
+  const start=()=>{const r=createMailReceiver({store:f.store,imap,clock});t.after(()=>r.close());r.start();return r;};
+  const fresh=start();assert.equal(calls,0);assert.equal(job.ms,40000);
+  assert.equal(fresh.snapshot().messages[0].id,'10:1');
+  assert.equal((await fresh.action('read','10:1')).body,'private-body');
+  await fresh.action('refresh');assert.equal(calls,1);assert.equal(job.ms,60000);
+  fresh.close();now+=60000;
+  imap.list=async()=>{calls++;throw Error('offline');};
+  const stale=start();stale.start();assert.equal(stale.snapshot().busy,true);
+  assert.equal(stale.snapshot().messages[0].id,'10:1');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls,2);assert.equal(stale.snapshot().state,'error');
+  assert.equal(stale.snapshot().lastChecked,checked+20000);assert.equal(stale.snapshot().messages.length,1);
+  await stale.action('pause');stale.close();start();assert.equal(calls,2);assert.equal(job,null);
+});

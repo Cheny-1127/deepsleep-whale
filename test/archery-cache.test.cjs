@@ -31,3 +31,27 @@ test('cache evicts least recently used details after 100 entries',()=>{
   const cache=createArcheryCache();for(let id=1;id<=100;id++)cache.set('a',{...detail,id});
   cache.get('a',1);cache.set('a',{...detail,id:101});assert.ok(cache.get('a',1));assert.equal(cache.get('a',2),null);
 });
+
+test('list snapshots are encrypted, scoped, bounded to summary fields and invalidated across segments',t=>{
+  const f=fixture(t),cache=f.create(),file=path.join(f.dataDir,'archery-lists.enc');
+  const key={account:'owner-a',fingerprint:'connection-a',orderType:'work_order',reviewFilter:'pending'};
+  const item={...detail,orderType:key.orderType,submitter:'private-owner',instance:'db',database:'test',createdAt:'today',reviewable:true};
+  cache.lists.set(key,1000,[item]);
+  cache.lists.set({...key,reviewFilter:'reviewed'},1050,[]);
+  cache.lists.set({...key,orderType:'export_order'},1100,[]);
+  const bytes=fs.readFileSync(file);
+  assert.doesNotMatch(bytes.toString(),/private-owner|owner-a|缓存测试/);
+  assert.doesNotMatch(f.safeStorage.decryptString(bytes),/private_fixture|private-password|不要保存/);
+  const lists=f.create().lists;
+  assert.equal(lists.get(key).items[0].id,566);
+  assert.equal(lists.get({...key,account:'owner-b'}),null);
+  assert.equal(lists.get({...key,fingerprint:'changed'}),null);
+  assert.equal(lists.get({...key,reviewFilter:'reviewed'}).lastChecked,1050);
+  lists.invalidate(key.orderType);
+  const reopened=f.create().lists;
+  assert.equal(reopened.get(key),null);assert.equal(reopened.get({...key,reviewFilter:'reviewed'}),null);
+  assert.deepEqual(reopened.get({...key,orderType:'export_order'}).items,[]);
+  fs.writeFileSync(file,'broken');
+  assert.equal(f.create().lists.get(key),null);
+  f.unavailable();f.create().lists.set(key,1200,[item]);assert.equal(fs.readFileSync(file,'utf8'),'broken');
+});

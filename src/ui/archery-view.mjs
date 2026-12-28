@@ -124,7 +124,7 @@ export function createArcheryView() {
     updateSidebarStatus('archery',data);
     // 开关控制自动刷新，状态文字取实际读取结果，不能把“开启”误报为“已连接”。
     const on=data.enabled!==false;
-    $('status').textContent=on?({connected:'已连接',checking:'连接中',error:'连接失败'})[data.state]||'待连接':'已暂停';
+    $('status').textContent=on?({connected:'已连接',cached:'已缓存',checking:'连接中',error:'连接失败'})[data.state]||'待连接':'已暂停';
     $('status').setAttribute('aria-checked',String(on));
     $('status').title=on?'点击暂停自动刷新':'点击开启自动刷新';
     $('error').textContent=data.error||'';$('error').hidden=!data.error;
@@ -213,14 +213,15 @@ export function createArcheryView() {
   function updateAction(button,item,data,operation){
     const rejecting=operation==='reject',executing=!rejecting&&item?.status==='workflow_review_pass',valid=executing||item?.status==='workflow_manreviewing'&&item.reviewable!==false;
     const status=executing?(item?.executionStatus|| (item?.approvalStatus==='unknown'?'unknown':'')):item?.approvalStatus;
-    const allowed=executing?data.canExecute:rejecting?data.canReject:data.canApprove;
+    const verify=data.verifyFirst?.[executing?'execute':rejecting?'reject':'approve'];
+    const allowed=verify||(executing?data.canExecute:rejecting?data.canReject:data.canApprove);
     // 本行正在确认或等待结果时只锁本行，按钮显示处理中，其他工单不受影响。
     const working=item?pendingRows.get(item.id)||item.operating||'':'',mine=Boolean(working)&&(working==='reject')===rejecting;
     button.className=rejecting?'outline archery-reject':executing?'primary':'soft';
     button.hidden=!valid;
     button.disabled=Boolean(working)||!allowed||Boolean(status)||!valid;
     button.textContent=mine?'处理中…':rejecting?'审核拒绝':({unknown:'结果待核实',failed:'请刷新后核实',success:executing?'已请求执行':'已审核通过'})[status]||(executing?'执行':'审核通过');
-    button.title=working?'等待本工单结果，其他工单可继续处理':status==='unknown'?'请核实此工单的处理结果':allowed?'每笔操作前需要单独确认':'请刷新列表，并确认全局配置开放对应工具';
+    button.title=working?'等待本工单结果，其他工单可继续处理':status==='unknown'?'请核实此工单的处理结果':verify?'先在线核实工单，再逐笔确认':allowed?'每笔操作前需要单独确认':'请刷新列表，并确认全局配置开放对应工具';
   }
   function renderConnection(data){
     if(!data)return;connection=data;
