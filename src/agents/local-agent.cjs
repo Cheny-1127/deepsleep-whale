@@ -6,6 +6,7 @@ const os=require('node:os');
 const {findCodex}=require('../hooks/availability.cjs');
 const {AgentError,rpcFailure}=require('./agent-error.cjs');
 const {normalizeQuestions,normalizeAnswer,asyncQuestions,asyncReply}=require('./user-input.cjs');
+const {followQueuedTurn}=require('./codex-queue.cjs');
 const {childEnvironment}=require('../child-environment.cjs');
 function executable(file) {try {return path.isAbsolute(file)&&fs.statSync(file).isFile()&&(fs.accessSync(file,fs.constants.X_OK)===undefined);}catch{return false;}}
 function resolveBinary(settings) {
@@ -28,11 +29,11 @@ function validateSettings(value,{requireCwd=true,checkPaths=true}={}) {
   if(settings.binary&&(!path.isAbsolute(settings.binary)||(checkPaths&&!executable(settings.binary))))throw new Error('客户端路径必须指向可执行文件');
   return settings;
 }
-function startLocalAgent({settings,text,session,onSession=()=>{},onApproval=async()=>false,onUserInput,spawnImpl=spawn,timeoutMs=600000}) {
+function startLocalAgent({settings,text,session,desktopQueue=false,checkpoint,onCheckpoint,onSession=()=>{},onApproval=async()=>false,onUserInput,spawnImpl=spawn,timeoutMs=600000}) {
   let child,threadId=session||'',turnId='',cancelled=false,done=false,resolveResult,rejectResult,sequence=0,output='',buffer='',stage='spawn',turnFailure;
   const pending=new Map(),messages=new Map(),fileChanges=new Map(),userInputs=new Map();
   const promise=new Promise((resolve,reject)=>{resolveResult=resolve;rejectResult=reject;});
-  let timeout;
+  let timeout,queue;
   function stopProcess() {
     if(!child||child.exitCode!==null||child.signalCode!==null)return;
     try {if(process.platform!=='win32'&&child.pid)process.kill(-child.pid,'SIGTERM');else child.kill();}catch {child.kill();}
@@ -40,7 +41,9 @@ function startLocalAgent({settings,text,session,onSession=()=>{},onApproval=asyn
     const escalation=setTimeout(()=>{if(processToStop.exitCode===null&&processToStop.signalCode===null){try{if(process.platform!=='win32'&&processToStop.pid)process.kill(-processToStop.pid,'SIGKILL');else processToStop.kill('SIGKILL');}catch{}}},2000);escalation.unref?.();
   }
   function finish(error,result) {
-    if(done)return;done=true;clearTimeout(timeout);
+    if(done)return;done=true;clearTimeout(timeout);queue?.close();
+    // 入队回执丢失时，桌面仍有可能执行消息，不能把断线当作未投递。
+    if(queue&&['EXIT','CONNECTION','RPC_TIMEOUT','OUTPUT_LIMIT'].includes(error?.code))error=new AgentError('DELIVERY_UNKNOWN','desktop');
     for(const controller of userInputs.values())controller.abort();userInputs.clear();
     for(const {reject,timer,method} of pending.values()){clearTimeout(timer);reject(new AgentError('CONNECTION',method));}pending.clear();
     stopProcess();error?rejectResult(error instanceof AgentError?error:new AgentError('UNKNOWN',stage)):resolveResult({text:result||'本轮没有返回文本结果。',session:threadId});
@@ -71,6 +74,7 @@ function startLocalAgent({settings,text,session,onSession=()=>{},onApproval=asyn
       pending.delete(data.id);clearTimeout(item.timer);
       data.error?item.reject(rpcFailure(data.error,item.method)):item.resolve(data.result);return;
     }
+    if(queue)return;
     if(data.id!==undefined&&data.method) {
       const params=data.params||{};
       if(params.threadId!==threadId||(params.turnId&&turnId&&params.turnId!==turnId)){send({id:data.id,error:{code:-32602,message:'Unbound turn'}});return;}
@@ -148,15 +152,27 @@ function startLocalAgent({settings,text,session,onSession=()=>{},onApproval=asyn
       }
     });
     if(settings.backend==='cursor'){stage='cursor';child.stdin.end();return;}
-    await rpc('initialize',{clientInfo:{name:'deepsleep-wechat',version:'0.1.0'},capabilities:{}});send({method:'initialized'});
+    await rpc('initialize',{clientInfo:{name:'deepsleep-wechat',version:'0.1.0'},capabilities:desktopQueue?{experimentalApi:true}:{}});send({method:'initialized'});
     if(session) {
       const existing=await rpc('thread/read',{threadId:session,includeTurns:false});
       if(existing.thread?.id!==session||!existing.thread.cwd||fs.realpathSync(existing.thread.cwd)!==settings.cwd)throw new AgentError('PROJECT','thread/read');
+      if(done)return;
+      if(desktopQueue&&checkpoint?.queue){
+        queue=followQueuedTurn({rpc,session,checkpoint,onCheckpoint,finish});
+        return queue.start();
+      }
       if(existing.thread.status?.type==='active')throw new AgentError('BUSY','thread/read');
     }
     // CLI 只授予所选项目写权限，额外操作逐次审批；续接不回传整段历史以免长会话超限。
     const params={cwd:settings.cwd,sandbox:'workspace-write',approvalPolicy:'on-request',approvalsReviewer:'user'};
-    const result=await rpc(session?'thread/resume':'thread/start',{...params,...(session?{threadId:session,excludeTurns:true}:{ephemeral:false})});
+    let result;
+    try{result=await rpc(session?'thread/resume':'thread/start',{...params,...(session?{threadId:session,excludeTurns:true}:{ephemeral:false})});}
+    catch(error){
+      if(!desktopQueue||!session||error.code!=='ACTIVE_WRITER'||done)throw error;
+      onSession(session);
+      queue=followQueuedTurn({rpc,session,text,onCheckpoint,finish});
+      return queue.start();
+    }
     threadId=result?.thread?.id;
     if(!threadId)throw new AgentError('THREAD_ID',stage);
     if(session&&threadId!==session)throw new AgentError('THREAD_CHANGED',stage);
@@ -164,8 +180,15 @@ function startLocalAgent({settings,text,session,onSession=()=>{},onApproval=asyn
     const turn=await rpc('turn/start',{threadId,input:[{type:'text',text}],cwd:settings.cwd,
       approvalPolicy:'on-request',approvalsReviewer:'user',sandboxPolicy:{type:'workspaceWrite',writableRoots:[settings.cwd],networkAccess:false,excludeTmpdirEnvVar:true,excludeSlashTmp:true}});turnId=turn?.turn?.id||turnId;
   }
-  timeout=setTimeout(()=>finish(new AgentError('TIMEOUT',stage)),timeoutMs);timeout.unref?.();
+  timeout=setTimeout(()=>queue?queue.stop('TIMEOUT'):finish(new AgentError('TIMEOUT',stage)),timeoutMs);timeout.unref?.();
   void boot().catch(error=>finish(error));
-  return {promise,cancel(){cancelled=true;if(threadId&&turnId)void rpc('turn/interrupt',{threadId,turnId}).catch(()=>{});finish(new AgentError('CANCELLED',stage));}};
+  function cancel(){
+    if(done)return;
+    if(queue){queue.stop('CANCELLED');return;}
+    cancelled=true;
+    if(threadId&&turnId)void rpc('turn/interrupt',{threadId,turnId}).catch(()=>{});
+    finish(new AgentError('CANCELLED',stage));
+  }
+  return {promise,cancel,detach(){if(queue)finish(new AgentError('DELIVERY_UNKNOWN','desktop'));else cancel();}};
 }
 module.exports={executable,resolveBinary,validateSettings,startLocalAgent};

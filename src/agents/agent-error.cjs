@@ -1,5 +1,5 @@
 'use strict';
-const STAGES={client:'客户端执行',desktop:'桌面对话转发',spawn:'启动客户端',initialize:'初始化客户端','thread/read':'读取对话','thread/resume':'续接对话','thread/start':'新建对话','turn/start':'启动任务','turn/steer':'回填答案',turn:'执行任务',cursor:'Cursor 执行'};
+const STAGES={client:'客户端执行',desktop:'桌面对话转发',spawn:'启动客户端',initialize:'初始化客户端','thread/read':'读取对话','thread/resume':'续接对话','thread/start':'新建对话','thread/queue/add':'加入原对话队列','thread/turns/list':'读取桌面回复','turn/start':'启动任务','turn/steer':'回填答案',turn:'执行任务',cursor:'Cursor 执行'};
 const REASONS={
   UNKNOWN:'客户端执行失败，尚未取得可公开的错误原因',
   BINARY:'未找到可用的客户端，请检查安装和可执行文件路径',
@@ -13,6 +13,8 @@ const REASONS={
   THREAD_ID:'Codex 没有返回会话 ID',THREAD_CHANGED:'Codex 返回了不同的会话，已停止执行',
   OUTPUT_LIMIT:'客户端单条协议消息超出 2 MB 限制',REPLY_LIMIT:'客户端回复超出长度限制，请缩小任务范围',
   INTERACTION:'客户端交互失败',CURSOR_RESULT:'Cursor 未返回可识别的结果，请检查 CLI 版本',
+  ACTIVE_WRITER:'该对话已由其他 Codex 客户端持有，请从微信的 /chats 选择桌面对话',
+  QUEUE_STOP_UNKNOWN:'无法确认已撤回消息，任务可能仍在桌面执行，请到原对话查看或停止',
   DESKTOP_UNAVAILABLE:'无法连接持有该会话的 Codex 桌面端，请打开该对话并确认配置目录一致',
   DESKTOP_PROTOCOL:'桌面会话连接或协议状态不匹配，已停止转发，请检查客户端版本并重新选择对话',
   DELIVERY_UNKNOWN:'未能确认本次桌面消息的执行结果，请先到原会话查看；不会自动重发',
@@ -38,6 +40,7 @@ function rpcFailure(error,stage) {
   else if(/model.*(?:not found|not supported|unavailable|does not exist)/i.test(text))code='MODEL';
   else if(/history.*(?:lineage|rollout|missing|invalid)|missing source rollout/i.test(text))code='HISTORY';
   else if(/unsupported|experimentalApi|method not found/i.test(text))code='UNSUPPORTED';
+  else if(stage==='thread/resume'&&error?.code===-32600&&/already has an active writer/i.test(text))code='ACTIVE_WRITER';
   else if(/thread.*(?:active|busy|in progress)/i.test(text))code='BUSY';
   return new AgentError(code,stage,error?.code);
 }

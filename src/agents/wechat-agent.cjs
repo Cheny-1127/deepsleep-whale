@@ -58,7 +58,7 @@ function desktopReachable(settings,timeoutMs=1500){
     socket.once('connect',()=>done(true));socket.once('error',()=>done(false));
   });
 }
-// 桌面通道不可用时，经 Codex app-server 接续同一对话（thread/resume + turn/start），沿用原上下文；
+// 桌面 IPC 不可用时先尝试接续；原进程仍持有写入权时，改用该对话的消息队列。
 // 对话在桌面仍执行中时先等待结束，避免两边同时发起新一轮。
 function resumeDesktopChat(options,{pollMs=3000,readStatus=readRolloutStatus}={}){
   const deadline=Date.now()+(options.timeoutMs||600000);
@@ -67,7 +67,7 @@ function resumeDesktopChat(options,{pollMs=3000,readStatus=readRolloutStatus}={}
   const finish=(error,result)=>{if(done)return;done=true;clearTimeout(timer);error?rejectResult(error):resolveResult(result);};
   function start(){
     if(done)return;
-    handle=startLocalAgent({...options,timeoutMs:Math.max(1,deadline-Date.now())});
+    handle=startLocalAgent({...options,desktopQueue:true,timeoutMs:Math.max(1,deadline-Date.now())});
     void handle.promise.then(result=>finish(null,result),finish);
   }
   function check(){
@@ -80,7 +80,7 @@ function resumeDesktopChat(options,{pollMs=3000,readStatus=readRolloutStatus}={}
   check();
   return {promise,
     cancel(){if(done)return;if(handle)handle.cancel();else finish(new AgentError('CANCELLED','desktop'));},
-    detach(){if(done)return;if(handle)handle.cancel();finish(new AgentError('DELIVERY_UNKNOWN','desktop'));}
+    detach(){if(done)return;if(handle)handle.detach();finish(new AgentError('DELIVERY_UNKNOWN','desktop'));}
   };
 }
 function deferred(run){
@@ -91,7 +91,8 @@ function deferred(run){
 function startWechatAgent(options,{reachable=desktopReachable}={}) {
   // 已选桌面对话：桌面通道仍在时交给原 owner；通道已不存在时经 app-server 接续同一对话。CLI 新建会话走本地执行路径。
   if(options.settings.backend==='codex'&&options.session&&options.transport!=='local'){
-    if(options.recovering)return trackDesktop(options);
+    if(options.recovering)return options.checkpoint?.queue&&isDesktopCheckpoint(options.checkpoint)
+      ?startLocalAgent({...options,desktopQueue:true}):trackDesktop(options);
     return deferred(async()=>await reachable(options.settings)?trackDesktop(options):resumeDesktopChat(options));
   }
   return options.recovering?{promise:Promise.reject(new AgentError('RECOVERY_UNKNOWN','desktop')),cancel(){}}:startLocalAgent(options);

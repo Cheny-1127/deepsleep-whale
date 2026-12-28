@@ -10,7 +10,7 @@ if(!process.argv.includes('app-server')) {
   const send=value=>process.stdout.write(JSON.stringify(value)+'\n');
   let threadId='codex-fixture';const turn={id:'turn-fixture',status:'completed'};
   const metadata=id=>({id,cwd:process.env.WHALE_AGENT_FIXTURE_CWD||process.cwd(),source:'vscode',name:'桌面对话',preview:'private-history-must-not-be-forwarded',status:{type:'idle'},turns:[]});
-  let approval;
+  let approval,queued;
   readline.createInterface({input:process.stdin}).on('line',line=>{
     const request=JSON.parse(line);record(request);
     if(!request.method){if(request.id===90){approval=request.result;record({approval});complete();}if(request.id===91){record({userInput:request.result||request.error});complete();}return;}
@@ -24,13 +24,26 @@ if(!process.argv.includes('app-server')) {
       send({id:request.id,result:{thread}});
     }
     else if(['thread/start','thread/resume'].includes(request.method)){
+      if(request.params.threadId==='writer-held'){send({id:request.id,error:{code:-32600,message:'thread writer-held already has an active writer'}});return;}
       if(request.params.threadId==='rpc-resume-failed'){send({id:request.id,error:{code:-32600,message:'unsupported resume detail; Authorization: Bearer private-api-key; https://private.example/token'}});return;}
       threadId=request.params.threadId==='replaced-thread'?'wrong-thread':request.params.threadId||'codex-fixture';
       const thread=metadata(threadId);
       if(threadId==='large-history'&&!request.params.excludeTurns)thread.turns=[{id:'old-turn',items:[{type:'agentMessage',text:'x'.repeat(3*1024*1024)}]}];
       send({id:request.id,result:{thread}});
     }
-    else if(request.method==='turn/start') {
+    else if(request.method==='thread/queue/add'){
+      queued={...request.params,id:'queued-id'};
+      send({id:request.id,result:{queuedSubmission:queued}});
+    }else if(request.method==='thread/queue/delete'){
+      send({id:request.id,result:{deleted:request.params.queuedSubmissionId===queued?.id}});
+    }else if(request.method==='thread/turns/list'){
+      const data=[{id:'other',status:'completed',items:[{type:'userMessage',clientId:'other-message'},{type:'agentMessage',text:'unrelated answer'}]}];
+      if(queued?.input[0].text!=='waiting')data.push({id:'queued-turn',status:'completed',items:[
+        {type:'userMessage',clientId:queued?.clientUserMessageId||'saved-message'},
+        {type:'agentMessage',phase:'commentary',text:'private progress'},{type:'agentMessage',phase:'final_answer',text:'queued reply'}
+      ]});
+      send({id:request.id,result:{data}});
+    }else if(request.method==='turn/start') {
       const text=request.params.input[0].text;
       if(text==='turn-rpc-failed'){send({id:request.id,error:{code:-32602,message:'invalid argument; api_key=private-api-key'}});return;}
       send({id:request.id,result:{turn}});send({method:'turn/started',params:{threadId,turn}});
