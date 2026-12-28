@@ -478,7 +478,7 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
   ipcMain.handle('archery',async(event,name,value)=>{
     if(!windows.isPanel(event.sender)||event.senderFrame!==event.sender.mainFrame)throw new Error('仅允许在小屋查看工单列表');
     if(!archery)return {error:'工单列表正在初始化'};
-    if(name==='connection')return {value:archeryConnection.snapshot()};
+    if(name==='connection')return {value:archeryConnection.snapshot(archery.snapshot().orderType)};
     // 回复只接受原小屋页面的一次性令牌，重复、过期或其他窗口的回复均不生效。
     if(name==='confirm-approval')return {value:archeryConfirmation.reply(event.sender,value)};
     if(name==='confirm-large-detail')return {value:largeDetailConfirmation.reply(event.sender,value)};
@@ -626,7 +626,7 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
       }
     }}));
     mail.start();
-    archery=createArcheryPending({readConfig:archeryConnection.read,cache:createArcheryCache({dataDir,safeStorage}),settingsFile:path.join(dataDir,'archery.json')});
+    archery=createArcheryPending({initialReview:'pending',readConfig:archeryConnection.read,cache:createArcheryCache({dataDir,safeStorage}),settingsFile:path.join(dataDir,'archery.json')});
     archery.setModuleEnabled(modules.enabled('archery'));
     archery.start();
     // 启动时统一读取地址和凭据，三个区块保持同一来源；修改 .env 后需重启。

@@ -13,7 +13,7 @@ function fixture(t,options={}) {
   const receiver=createArcheryPending({clock,readConfig:()=>{if(config instanceof Error)throw config;return config;},
     createClient:()=>{const client={closed:0,close(){this.closed++;},pending(page,options){calls.push({page,...options});return request(page,options);},reject(id,options){rejectionCalls.push({id,...options});return approval(id,options);},execute(id,options){executionCalls.push({id,...options});return approval(id,options);},approve(id,options){approvalCalls.push({id,...options});return approval(id,options);},detail(id,options){detailCalls.push({id,...options});return detail(id,options);}};clients.push(client);return client;},
     confirmLargeDetail:async item=>{largeConfirmations.push(item);return largeConfirm(item);},
-    confirmApproval:async item=>{confirmations.push(item);return confirm(item);},settingsFile:options.settingsFile});
+    confirmApproval:async item=>{confirmations.push(item);return confirm(item);},settingsFile:options.settingsFile,initialReview:options.initialReview});
   t.after(()=>receiver.close());
   return {enableExecution(){config={...config,accountKey:config.accountKey||config.fingerprint,fingerprint:config.fingerprint+'-list',canList:true};},receiver,jobs,calls,clients,confirmations,approvalCalls,rejectionCalls,executionCalls,detailCalls,largeConfirmations,setDetail:fn=>detail=fn,setLargeConfirm:fn=>largeConfirm=fn,setConfirm:fn=>confirm=fn,setApproval:fn=>approval=fn,setNow:value=>now=value,setConfig:value=>config=value,setRequest:fn=>request=fn,
     async fire(){assert.equal(jobs.size,1);const job=[...jobs][0];assert.equal(job.ms,INTERVAL_MS);jobs.delete(job);now+=job.ms;job.fn();await tick();}};
@@ -699,4 +699,135 @@ test('submission range filters the source page locally and persists alongside au
   assert.equal(restarted.snapshot().enabled,false);
   await restarted.action('set-range',0);
   assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile,'utf8')),{enabled:false,rangeDays:0});
+});
+
+test('switching types starts at page one and only offers review for export applications pending on this account',async t=>{
+  const f=fixture(t),service=f.receiver;
+  f.setRequest(async page=>response(page,{more:true}));
+  assert.equal((await service.action('refresh')).orderType,'work_order');
+  await service.action('page',2);
+  await service.action('detail',566);
+  await assert.rejects(service.action('set-type','other'));
+  f.enableExecution();
+  const pending={order_id:566,order_type:'export_order',title:'待审核'};
+  f.setRequest(async(page,{mode})=>{
+    if(mode==='approve')return response(page,{items:[pending]});
+    assert.equal(mode,'history');
+    const result=response(page,{items:[pending,{...pending,order_id:567},{...pending,order_id:568,status:'workflow_finish'}]});
+    Object.assign(result.structuredContent.data.pagination,{total:3,scope:'matching_orders'});
+    return result;
+  });
+  const exports=await service.action('set-type','export_order');
+  assert.equal(exports.page,1);
+  assert.deepEqual(exports.items.map(i=>[i.id,i.reviewable]),[[568,false],[567,false],[566,true]]);
+  await assert.rejects(service.action('approve',567),/待审核列表/);
+  await assert.rejects(service.action('reject',567),/待审核列表/);
+  assert.equal(f.confirmations.length,0);
+  await assert.rejects(service.action('detail',566),/读取工单详情失败/);
+  assert.equal(f.detailCalls.length,2,'同编号不能命中普通工单的详情缓存');
+  let release;
+  f.setConfirm(()=>new Promise(resolve=>{release=resolve;}));
+  const approval=service.action('approve',566);await tick();
+  await assert.rejects(service.action('set-type','work_order'),/稍后切换/);
+  release(false);await approval;
+  f.setRequest(async page=>response(page));f.setConfig({fingerprint:'work',canList:false});
+  assert.equal((await service.action('set-type','work_order')).items[0].title,'工单');
+});
+
+test('export tools are separately permissioned and use only the export MCP namespace',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'whale-export-wire-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const trace=path.join(dir,'trace.jsonl'),configFile=path.join(dir,'archery.toml'),orderType='export_order';
+  fs.writeFileSync(configFile,'[mcp_servers.archery]\ncommand="/fixture/archery"\nenabled_tools=["export_order_list","work_order_approve"]\n');
+  const config=readArcheryConfig({configFile,orderType});
+  assert.equal(config.canPending,false);assert.equal(config.canApprove,false);assert.equal(config.canList,true);
+  const client=createArcheryMcp({...config,canPending:true,canDetail:true,canApprove:true,canExecute:true,canReject:true,
+    server:{command:process.execPath,args:[path.join(__dirname,'fixtures/archery-mcp.cjs')],env:{TRACE_FILE:trace}}});
+  try{
+    const list=await client.pending(1,{mode:'history'});
+    assert.equal(pendingPage(list,1,'history',orderType).items[0].id,566);
+    assert.throws(()=>pendingPage(list,1,'execute'));
+    const pending=await client.pending(1);
+    assert.throws(()=>pendingPage(pending,1));
+    const detail=await client.detail(566);
+    assert.equal(orderDetail(detail,566,orderType).sql,'SELECT 1;');
+    assert.throws(()=>orderDetail(detail,566));
+    await client.approve(566);await client.reject(566,{remark:'测试'});await client.execute(566);
+  }finally{await client.close();}
+  const calls=fs.readFileSync(trace,'utf8').trim().split('\n').map(JSON.parse).filter(r=>r.method==='tools/call');
+  assert.deepEqual(calls.map(r=>r.params.name),['export_order_list','export_order_pending_list','export_order_detail','export_order_approve','export_order_terminate','export_order_execute']);
+  assert.deepEqual(calls[0].params.arguments,{page:1,page_size:20});
+});
+
+test('status pills merge first pages by submitted time, include older history and keep only the newest 20 unique orders',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'whale-review-range-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const options={settingsFile:path.join(dir,'archery.json'),initialReview:'pending'};
+  const f=fixture(t,options),service=f.receiver;
+  f.enableExecution();f.setNow(Date.parse('2026-12-28T12:00:00Z'));
+  f.setRequest(async(page,{mode})=>{
+    assert.equal(page,1);
+    if(mode==='approve')return response(page,{items:[]});
+    const finished=mode==='workflow_finish',aborted=mode==='workflow_abort';
+    const count=finished||aborted?20:1;
+    const items=Array.from({length:count},(_,index)=>({
+      order_type:'work_order',order_id:finished?100+index:aborted?200+index:mode==='workflow_autoreviewwrong'?11:10,status:mode,
+      created_at:new Date(Date.UTC(2026,0,count===1?31:20-index,finished?12:9)).toISOString()
+    }));
+    const raw=response(page,{items,more:true,total:55});
+    Object.assign(raw.structuredContent.data.pagination,{scope:'matching_orders',total:55});
+    return raw;
+  });
+  assert.equal(service.snapshot().rangeDays,7);
+  const recent=await service.action('set-review','reviewed');
+  assert.equal(recent.rangeDays,7);
+  assert.equal(recent.items.length,0);
+  const history=await service.action('set-range',0);
+  assert.equal(fixture(t,options).receiver.snapshot().rangeDays,0);
+  assert.deepEqual(history.items.map(item=>item.id),[11,10,...Array.from({length:9},(_,i)=>[100+i,200+i]).flat()]);
+  assert.equal(history.hasMore,false);
+  assert.deepEqual(history.items.slice(2,4).map(item=>item.status),['workflow_finish','workflow_abort']);
+  await assert.rejects(service.action('page',2),/20 条/);
+  await assert.rejects(service.action('approve',11),/待审核列表|状态/);
+  await assert.rejects(service.action('execute',200),/状态/);
+  assert.equal((await service.action('set-range',15)).items.length,0);
+  assert.equal((await service.action('refresh')).rangeDays,15);
+  await f.fire();
+  assert.equal(service.snapshot().rangeDays,15);
+  assert.equal((await service.action('set-review','pending')).rangeDays,15);
+  assert.equal(fixture(t,options).receiver.snapshot().rangeDays,15);
+  await assert.rejects(service.action('set-review','toString'),/无效/);
+  assert.equal(f.approvalCalls.length+f.executionCalls.length,0);
+});
+
+test('pending application visibility does not grant review permission and clearing the pill restores the original range',async t=>{
+  const f=fixture(t);f.enableExecution();
+  f.setRequest(async(page,{mode})=>{
+    if(mode==='approve')return response(page);
+    if(mode==='execute')return emptyExecutionPage(page);
+    assert.equal(mode,'workflow_manreviewing');
+    const raw=response(page,{items:[566,567].map(order_id=>({order_id,order_type:'work_order'}))});
+    Object.assign(raw.structuredContent.data.pagination,{scope:'matching_orders',total:2});
+    return raw;
+  });
+  const pending=await f.receiver.action('set-review','pending');
+  assert.deepEqual(pending.items.map(i=>[i.id,i.reviewable]),[[567,false],[566,true]]);
+  await assert.rejects(f.receiver.action('approve',567),/待审核列表/);
+  const normal=await f.receiver.action('set-review','');
+  assert.equal(normal.rangeDays,7);assert.deepEqual(normal.items.map(i=>i.id),[566]);
+});
+
+test('history requests filter both MCP order types by server status and reject mismatched rows',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'whale-order-history-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const trace=path.join(dir,'trace.jsonl');
+  for(const orderType of ['work_order','export_order']){
+    const client=createArcheryMcp({orderType,canList:true,server:{command:process.execPath,
+      args:[path.join(__dirname,'fixtures/archery-mcp.cjs')],env:{TRACE_FILE:trace}},startupMs:3000,timeoutMs:3000});
+    try{
+      const raw=await client.pending(1,{mode:'workflow_finish'});
+      assert.equal(pendingPage(raw,1,'workflow_finish',orderType).items[0].status,'workflow_finish');
+      assert.throws(()=>pendingPage(raw,1,'workflow_abort',orderType));
+    }finally{await client.close();}
+  }
+  const calls=fs.readFileSync(trace,'utf8').trim().split('\n').map(JSON.parse).filter(item=>item.method==='tools/call');
+  assert.deepEqual(calls.map(r=>r.params),['work_order_list','export_order_list'].map(name=>({name,arguments:{page:1,page_size:20,status:'workflow_finish'}})));
 });

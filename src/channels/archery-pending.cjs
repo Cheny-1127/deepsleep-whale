@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('node:fs');
-const {readArcheryConfig,createArcheryMcp,pendingPage,approvalResult,orderDetail}=require('./archery-mcp.cjs');
+const {readArcheryConfig,createArcheryMcp,pendingPage,approvalResult,orderDetail,PAGE_SIZE,REVIEW_STATES}=require('./archery-mcp.cjs');
 const {createArcheryCache}=require('./archery-cache.cjs');
 const INTERVAL_MS=5*60*1000;
 const RANGES=[0,7,15,30];
@@ -13,11 +13,11 @@ function submittedAt(value){
 // 轮询属于主进程，关闭或切换页面不会停止；快照只返回摘要，详情由独立缓存按账号隔离。
 function createArcheryPending({readConfig=readArcheryConfig,createClient=createArcheryMcp,confirmApproval=async()=>false,confirmRejection=async()=>false,confirmExecution=async()=>false,
   confirmLargeDetail=async()=>false,cache=createArcheryCache(),
-  clock={now:()=>Date.now(),setTimeout,clearTimeout},intervalMs=INTERVAL_MS,settingsFile}={}) {
+  clock={now:()=>Date.now(),setTimeout,clearTimeout},intervalMs=INTERVAL_MS,settingsFile,initialReview=''}={}) {
   // flight 只代表列表刷新；审核、执行与详情按工单编号各自进行，不再阻塞其他工单。
   let closed=false,timer,flight=null,controller,client=null,config=null,page=1,enabled=true,live=false;
   let moduleEnabled=true,moduleGeneration=0,confirmingId=null;
-  let rangeDays=7;
+  let rangeDays=7,orderType='work_order',reviewFilter=initialReview;
   let items=[],hasMore=false,sourceTotal=null,lastChecked=null,state='idle',error='';
   try {
     const saved=JSON.parse(fs.readFileSync(settingsFile,'utf8'));
@@ -25,7 +25,10 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
     if(typeof saved.enabled==='boolean')enabled=saved.enabled;
   } catch {} // 首次使用或配置损坏时默认开启，不覆盖原文件。
   const approvals=new Map(),largeDetails=new Map(),operations=new Map(),reading=new Map(),requests=new Set(),notices=new Map();let contentRevision=0;
-  const accountKey=()=>config?.accountKey||config?.fingerprint;
+  const accountKey=()=>{
+    const key=config?.accountKey||config?.fingerprint;
+    return orderType==='export_order'?'export_order:'+key:key;
+  };
   // 通过与拒绝共用审核防重，不能在结果未知时改点相反动作绕过核实；执行仍单独确认。
   const approvalKey=(id,operation='approve')=>`${accountKey()}:${id}:${operation==='reject'?'approve':operation}`;
   const eligible=(operation='approve')=>Boolean(moduleEnabled&&(operation==='execute'?config?.canExecute&&config?.canList:operation==='reject'?config?.canReject:config?.canApprove)&&client&&live&&lastChecked!==null&&clock.now()-lastChecked<5*60*1000);
@@ -33,7 +36,7 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
   function snapshot(){
     const cutoff=clock.now()-rangeDays*86400000;
     const visible=rangeDays?items.filter(item=>!(submittedAt(item.createdAt)<cutoff)):items;
-    return {rangeDays,hiddenCount:items.length-visible.length,state,error,notice:[...notices.values()].join(' '),enabled,canListExecute:Boolean(config?.canList),contentRevision,canDetail:Boolean(config?.canDetail&&(client&&live||items.some(item=>cache.has(accountKey(),item.id)))),canApprove:eligible(),canReject:eligible('reject'),canExecute:eligible('execute'),
+    return {orderType,reviewFilter,canPending:config?.canPending!==false,rangeDays,hiddenCount:items.length-visible.length,state,error,notice:[...notices.values()].join(' '),enabled,canListExecute:Boolean(config?.canList),contentRevision,canDetail:Boolean(config?.canDetail&&(client&&live||items.some(item=>cache.has(accountKey(),item.id)))),canApprove:eligible(),canReject:eligible('reject'),canExecute:eligible('execute'),
     busy:Boolean(flight||operations.size||reading.size),refreshing:Boolean(flight),confirming:confirmingId!==null,page,
     items:visible.map(item=>({...item,approvalStatus:approvals.get(approvalKey(item.id))||'',executionStatus:approvals.get(approvalKey(item.id,'execute'))||'',
       operating:operations.get(item.id)?.operation||'',reading:reading.has(item.id)})),hasMore,sourceTotal,lastChecked,intervalMs};}
@@ -48,7 +51,7 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
   function clearItems(){items=[];hasMore=false;sourceTotal=null;lastChecked=null;notices.clear();largeDetails.clear();contentRevision++;}
   function currentConfig() {
     let current;
-    try {current=readConfig();}
+    try {current=readConfig({orderType});}
     catch(cause) {
       abortReads();dropClient();clearItems();config=null;page=1;state='error';
       error=cause.archeryConfig?cause.message:'无法读取全局 Archery 配置，请检查后刷新。';throw new Error(error);
@@ -89,26 +92,43 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
       if(closed||signal.aborted)return;
       let mcp=null;
       try {
-        const next=readConfig();
+        const next=readConfig({orderType});
         if(config?.fingerprint!==next.fingerprint) {
           dropClient();clearItems();page=1;target=1;config=next;
         }
         if(!client)client=createClient(config);
         // 读取期间其他工单失败可能替换会话，本次刷新固定使用开始时的会话。
         mcp=client;
-        // 两个来源读取同一页后一次性发布，不能把任一来源失败当成“没有待处理”。
-        const review=pendingPage(await track(mcp.pending(target,{signal,mode:'approve'})),target);
+        const exporting=orderType==='export_order',needsPending=!reviewFilter||reviewFilter==='pending';
+        const read=async mode=>pendingPage(await track(mcp.pending(target,{signal,mode})),target,mode,orderType);
+        const review=needsPending&&config.canPending!==false?await read('approve'):{items:[],hasMore:false,sourceTotal:0};
         if(closed||signal.aborted)return;
-        const execution=config.canList?pendingPage(await track(mcp.pending(target,{signal,mode:'execute'})),target,'execute'):null;
-        // 同一工单可能恰好在读取期间完成审核，以后读取到的待执行状态优先，避免重复行。
+        const modes=reviewFilter?REVIEW_STATES[reviewFilter]:[exporting?'history':'execute'];
+        const lists=[];
+        if(config.canList){
+          // 各状态只取首页。先完成首个请求的 MCP 握手，再并发读取其余状态。
+          lists.push(await read(modes[0]));
+          if(closed||signal.aborted)return;
+          lists.push(...await Promise.all(modes.slice(1).map(read)));
+        }else if(!needsPending)throw Error('list_unavailable');
+        // 申请可见不代表待我审核，只有当前账号待办中核实过的编号才能审核。
         const merged=new Map(review.items.map(item=>[item.id,item]));
-        for(const item of execution?.items||[])merged.set(item.id,item);
-        // 每次最多合并两页摘要；任一来源仍有下一页就保留翻页入口，总数不当作去重后的工单数。
-        const result={items:[...merged.values()].sort((a,b)=>b.id-a.id),hasMore:review.hasMore||Boolean(execution?.hasMore),
-          sourceTotal:execution?review.sourceTotal+execution.sourceTotal:review.sourceTotal};
+        for(const list of lists)for(const item of list.items)merged.set(item.id,item);
+        if(exporting||reviewFilter){
+          const pendingIds=new Set(review.items.map(item=>item.id));
+          for(const item of merged.values()){
+            item.orderType=orderType;
+            item.reviewable=pendingIds.has(item.id)&&item.status==='workflow_manreviewing';
+          }
+        }
+        const rows=[...merged.values()];
+        if(reviewFilter)rows.sort((a,b)=>(submittedAt(b.createdAt)||0)-(submittedAt(a.createdAt)||0)||b.id-a.id);
+        else rows.sort((a,b)=>b.id-a.id);
+        const result={items:reviewFilter?rows.slice(0,PAGE_SIZE):rows,hasMore:!reviewFilter&&(review.hasMore||lists.some(list=>list.hasMore)),
+          sourceTotal:review.sourceTotal+lists.reduce((sum,list)=>sum+list.sourceTotal,0)};
         if(closed||signal.aborted)return;
         // 请求期间更换全局账号时，不让迟到的旧账号结果重新进入页面。
-        if(readConfig().fingerprint!==config.fingerprint) {
+        if(readConfig({orderType}).fingerprint!==config.fingerprint) {
           dropClient();clearItems();config=null;page=1;
           throw new Error('config_changed');
         }
@@ -120,7 +140,7 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
         if(closed||signal.aborted)return;
         if(client===mcp||!mcp)dropClient();
         if(cause.archeryConfig){clearItems();config=null;page=1;}
-        state='error';error=cause.archeryConfig?cause.message:'读取待处理工单失败，请检查网络、Archery 账号及 MCP 服务；稍后会自动重试。';
+        state='error';error=cause.archeryConfig?cause.message:cause.message==='list_unavailable'?'当前账号未开放工单列表工具，无法读取历史。':orderType==='export_order'?'读取导出工单失败，请检查 Archery 连接和导出工具权限。':'读取待处理工单失败，请检查网络、Archery 账号及 MCP 服务；稍后会自动重试。';
       }
     }).finally(()=>{flight=null;controller=null;schedule();}).then(()=>snapshot());
     return flight;
@@ -133,6 +153,7 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
     currentConfig();
     const item=items.find(item=>item.id===id);
     if(!Number.isSafeInteger(id)||!item)throw new Error('请从当前待处理列表选择工单。');
+    if(!executing&&item.reviewable===false)throw Error('该工单不在当前账号的待审核列表中。');
     const key=approvalKey(id,operation);
     // 未知审核结果不能借工单状态变化绕过核实；审核与执行分别记录防重。
     if(approvals.has(key)||approvals.get(approvalKey(id))==='unknown')throw new Error('此工单已处理或结果待核实，请打开工单查看。');
@@ -170,7 +191,8 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
         if(rejecting?confirmed?.confirmed!==true||!remark||remark.length>1000:confirmed!==true){note(id,`已取消${label}工单 #${id}。`);return;}
         currentConfig();
         // 确认期间列表可能已在后台刷新；工单已被处理或状态变化时不再发送。
-        if(items.find(entry=>entry.id===id)?.status!==item.status){note(id,`工单 #${id} 状态已变化，未${label}，请刷新后核实。`);return;}
+        const current=items.find(entry=>entry.id===id);
+        if(current?.status!==item.status||!executing&&current.reviewable===false){note(id,`工单 #${id} 状态已变化，未${label}，请刷新后核实。`);return;}
         if(!eligible(operation))throw new Error('列表已过期，请刷新后重新确认操作。');
         mcp=client;sent=true;
         const result=approvalResult(await track(mcp[operation](id,{signal:own.signal,...(rejecting?{remark}:{})})),id);
@@ -234,7 +256,7 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
         const response=await track(mcp.detail(id,{signal,allowLarge}));
         if(cancelled())throw Error();
         currentConfig();
-        const result=orderDetail(response,id);
+        const result=orderDetail(response,id,orderType);
         if(result.needsConfirmation)largeDetails.set(key,{bytes:result.bytes});else{
           largeDetails.delete(key);cache.set(accountKey(),result);
           return {...(cache.get(accountKey(),id)||result),status:item.status||result.status};
@@ -253,6 +275,21 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
     if(name==='snapshot')return snapshot();
     if(!moduleEnabled)throw Error('Archery 已关闭，请先开启');
     if(name==='refresh')return refresh();
+    if(name==='set-review'){
+      if((initialReview||value!=='')&&!Object.hasOwn(REVIEW_STATES,value))throw Error('无效的审核状态。');
+      if(value===reviewFilter)return snapshot();
+      if(flight||operations.size||reading.size)throw Error('正在处理工单，请稍后切换状态。');
+      clearItems();page=1;reviewFilter=value;
+      return refresh();
+    }
+    if(name==='set-type'){
+      if(!['work_order','export_order'].includes(value))throw Error('无效的工单类型。');
+      if(value===orderType)return snapshot();
+      if(flight||operations.size||reading.size)throw Error('正在处理工单，请稍后切换类型。');
+      // 类型只在本次运行有效。清除上一类型的列表、详情确认和 MCP 会话后从首页读取。
+      dropClient();clearItems();config=null;page=1;orderType=value;
+      return refresh();
+    }
     if(name==='set-range'){
       if(!RANGES.includes(value))throw Error('无效的提交时间范围');
       if(value!==rangeDays){saveSettings({enabled,rangeDays:value});rangeDays=value;}
@@ -262,6 +299,7 @@ function createArcheryPending({readConfig=readArcheryConfig,createClient=createA
     if(name==='approve'||name==='reject'||name==='execute')return perform(name,value,confirm);
     if(name==='detail'||name==='detail-large'||name==='detail-refresh')return detail(value,name==='detail-large',name==='detail-refresh',null,confirm);
     if(name==='page') {
+      if(reviewFilter)throw Error('状态筛选只展示最近 20 条工单。');
       if(flight)throw new Error('正在刷新，请稍后翻页。');
       if(!Number.isSafeInteger(value)||value<1||!(value===page-1||(value===page+1&&hasMore)))throw new Error('请使用上一页或下一页按钮。');
       return refresh(value);

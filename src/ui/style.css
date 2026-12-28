@@ -271,17 +271,32 @@ button,input{-webkit-app-region:no-drag}.studio{display:flex;background:var(--ui
 .archery-connection-card{margin-bottom:16px}.archery-connection-card summary{cursor:pointer;font-weight:600}.archery-connection-card form{margin-top:14px}.archery-connection-card label{display:block;margin-bottom:8px;font-size:12px;color:var(--ui-text-subtle)}.archery-config-path,.archery-config-actions{display:flex;align-items:center;gap:8px}.archery-config-path input{flex:1;min-width:0}.archery-config-path button{flex-shrink:0}.archery-config-actions{flex-wrap:wrap}
 
 /* 工单详情按需展开；SQL 使用独立滚动区域，避免长语句撑宽整个页面。 */
-.archery-order{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:12px;margin-top:12px;padding:12px;border:1px solid var(--ui-border);border-radius:10px}
+#archery-list:not(:empty){margin-top:12px}
+.archery-order{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:0 16px;padding:0;border:0}
+.archery-order+.archery-order{border-top:1px solid var(--ui-divider)}
+.archery-order:has(>.archery-detail:not([hidden])){padding-bottom:12px}
 /* 摘要与操作共用整行底色，悬停或展开时不再只高亮左侧摘要。 */
 .archery-order:hover,.archery-order:has(>.archery-message[aria-expanded="true"]){background:var(--ui-canvas)}
-.archery-actions{align-self:start;flex-wrap:nowrap;margin-top:12px}
+.archery-actions{flex-wrap:nowrap;margin-right:8px}
+.archery-actions:not(:has(button:not([hidden]))){display:none}
+.archery-message:has(+.archery-actions button:not([hidden])){grid-column:1}
+.archery-message{grid-column:1/-1;container-type:inline-size}
 .archery-actions button{min-height:32px;padding:5px 12px;font-size:12px;border-radius:6px}
 .archery-actions .archery-reject{color:var(--ui-danger);border-color:var(--ui-border-control);background:var(--ui-surface)}
 .archery-actions .archery-reject:hover:not(:disabled){background:var(--ui-danger-surface);border-color:var(--ui-danger)}
 .archery-rejection-reason{display:block;margin:0 0 16px;font-size:12px;color:var(--ui-text-muted)}
 .archery-rejection-reason textarea{display:block;width:100%;margin-top:8px;resize:vertical}
-button.archery-message{display:block;width:100%;min-width:0;padding:12px;border-radius:8px;background:transparent;color:var(--ui-text);text-align:left;line-height:1.6;white-space:normal;overflow-wrap:anywhere}
-.archery-message .archery-title{display:block;font-size:14px;font-weight:650}.archery-message-meta{display:block;margin:8px 0;font-size:11px;color:#71816f}.archery-message small{display:block}
+button.archery-message{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 12px;width:100%;min-width:0;padding:15px 4px;border-radius:6px;background:transparent;color:var(--ui-text);text-align:left;line-height:1.6;white-space:normal;overflow-wrap:anywhere}
+.archery-message .archery-title{font-size:var(--ui-font-body);font-weight:600;color:var(--ui-text-strong)}
+.archery-message-meta{grid-row:2;font-size:var(--ui-font-small);color:var(--ui-text-muted)}
+.archery-order-status,.archery-message small{grid-column:2;justify-self:end}
+.archery-order-status{grid-row:1;display:flex;align-items:center;gap:6px;font-size:var(--ui-font-control);color:var(--ui-text-muted)}
+.archery-order-status:not(:empty)::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.archery-order-status:is([data-status="workflow_finish"],[data-status="workflow_review_pass"]){color:var(--ui-accent)}
+.archery-order-status[data-status="workflow_manreviewing"]{color:#976413}
+.archery-order-status:is([data-status="workflow_exception"],[data-status="workflow_autoreviewwrong"]){color:var(--ui-danger)}
+.archery-message small{grid-row:2;font-variant-numeric:tabular-nums;color:var(--ui-text-muted)}
+@container (max-width:380px){.archery-message-meta{grid-column:1/-1}.archery-message small{grid-column:1/-1;grid-row:3;justify-self:start}}
 button.archery-message:focus-visible{outline:2px solid var(--ui-accent);outline-offset:2px}
 .archery-detail{grid-column:1/-1;min-width:0;padding:16px;border:1px solid var(--ui-border);border-radius:10px;background:var(--ui-canvas)}
 .archery-detail h3{margin:16px 0 8px;font-size:12px}.archery-detail p{font-size:12px;line-height:1.7}.archery-detail pre{margin:0;padding:12px;max-height:360px;overflow:auto;border-radius:6px;background:var(--ui-surface);font-size:12px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}.archery-detail>.text-button{margin-top:14px}.archery-detail-error{color:#b42318}
@@ -290,7 +305,7 @@ button.archery-message:focus-visible{outline:2px solid var(--ui-accent);outline-
 .archery-approval-detail pre{max-height:220px}.archery-approval-detail{margin-bottom:16px}
 .ui-confirm-dialog:has(.archery-approval-detail) .ui-confirm-actions{position:sticky;bottom:-24px;padding-top:16px;background:var(--ui-surface)}
 /* 窄窗口将操作放到摘要下方，避免两个审核按钮挤压标题和数据库信息。 */
-@media(max-width:800px){.archery-order{grid-template-columns:minmax(0,1fr);gap:8px}.archery-actions{justify-content:flex-end;flex-wrap:wrap;margin-top:0;padding:0 12px}}
+@media(max-width:800px){.archery-order{grid-template-columns:minmax(0,1fr)}.archery-actions{justify-content:flex-end;flex-wrap:wrap;margin:0 4px 12px}}
 
 /* 操作说明只在问号悬停或键盘聚焦时显示。 */
 .shortcuts-title{display:inline-flex;align-items:flex-start;gap:4px}
@@ -330,13 +345,34 @@ button.archery-message:focus-visible{outline:2px solid var(--ui-accent);outline-
 .floating .pet-store-button:active{transform:scale(.92)}
 .floating .pet-store-button:focus-visible{outline:2px solid #8db2cc;outline-offset:2px}
 @media(prefers-reduced-motion:reduce){.floating .pet-store-button{transition:none}}
-.archery-time-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
-.archery-time-row .wechat-hint{margin:0}
-.archery-range{display:flex;align-items:center;gap:8px;margin-left:auto;font-size:var(--ui-font-small);color:var(--ui-text-muted)}
-.archery-range .ui-select{width:118px}
-.archery-pending>.section-heading{flex-wrap:wrap;gap:12px}
-.archery-pending .ui-tabs{margin:0;padding:0;border:0}
-#archery-gitlab-refresh{margin-left:auto}
+.archery-pending{padding-block:0 14px}
+.archery-pending>.section-heading{flex-wrap:wrap;gap:12px;margin-bottom:16px;border-bottom:1px solid var(--ui-divider)}
+.archery-pending .ui-tabs{gap:24px;margin:0;padding:0;border:0}
+.archery-pending .ui-tabs>[role="tab"]{position:relative;min-height:50px;padding:0 2px;font-size:var(--ui-font-body);font-weight:500}
+.archery-pending .ui-tabs>[role="tab"]:hover,.archery-pending .ui-tabs>[role="tab"][aria-selected="true"]{background:transparent;color:var(--ui-accent)}
+.archery-pending .ui-tabs>[aria-selected="true"]{font-weight:600}
+.archery-pending .ui-tabs>[aria-selected="true"]::after{content:"";position:absolute;inset:auto 0 -1px;height:2px;border-radius:2px;background:var(--ui-accent)}
+.archery-refresh{display:inline-flex;align-items:center;gap:6px;margin-left:auto;padding:6px 8px;border-radius:6px;color:var(--ui-text-muted);font-size:var(--ui-font-control)}
+.archery-refresh:hover:not(:disabled){color:var(--ui-accent);background:var(--ui-hover)}
+.archery-toolbar,.archery-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.archery-toolbar{--filter-height:32px;justify-content:space-between}
+.archery-filters .ui-select{width:106px;--ui-menu-item-padding:7px 8px}
+.archery-filters .ui-select-trigger{min-height:var(--filter-height);padding:5px 10px;border-radius:7px;border-color:var(--ui-border);color:var(--ui-text)}
+.archery-filters .ui-select-trigger svg{color:var(--ui-text-muted);width:12px}
+.archery-segments{position:relative;isolation:isolate;display:grid;grid-template-columns:1fr 1fr;width:min(164px,100%);min-height:var(--filter-height);padding:2px;border:1px solid var(--ui-border);border-radius:7px;background:var(--ui-surface)}
+.archery-segments::before{content:"";position:absolute;inset:2px auto 2px 2px;width:calc(50% - 2px);border-radius:5px;background:var(--ui-selected);transition:transform .22s cubic-bezier(.2,.8,.2,1);pointer-events:none}
+.archery-segments:has(#archery-filter-reviewed[aria-checked="true"])::before{transform:translateX(100%)}
+.archery-segments button{position:relative;padding:3px 8px;border-radius:5px;color:var(--ui-text-muted);font-size:var(--ui-font-control);transition:color .16s}
+.archery-segments button[aria-checked="true"]{color:var(--ui-accent-hover);font-weight:500}
+.archery-segments button[aria-checked="false"]:hover{color:var(--ui-accent)}
+.archery-segments button[aria-disabled="true"]{cursor:default}
+.archery-segments button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:1px}
+@media(prefers-reduced-motion:reduce){.archery-segments button,.archery-segments::before{transition:none}}
+#archery-feedback:empty,.archery-placeholder:has([hidden]){display:none}
+.archery-placeholder{min-height:128px;display:grid;justify-items:center;align-content:center;gap:6px;text-align:center;color:var(--ui-text-muted);font-size:var(--ui-font-control)}
+.archery-placeholder svg{color:#9ab4a5}
+.archery-placeholder p,.archery-footer p{margin:0}
+.archery-footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;padding-top:12px;border-top:1px solid var(--ui-divider);font-size:var(--ui-font-small);font-variant-numeric:tabular-nums;color:var(--ui-text-muted)}
 #archery-gitlab-count:not(:empty){display:inline-block;padding:1px 6px;border-radius:12px;font-size:11px;background:var(--ui-surface);font-variant-numeric:tabular-nums}
 #archery-gitlab-reviewers{margin-left:auto;width:max-content;min-width:116px;max-width:208px}
 #archery-reviewer-trigger,#archery-gitlab-send{height:var(--ui-control-height);align-items:center;display:flex}

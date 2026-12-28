@@ -15,7 +15,7 @@ function createArcheryConnection({dataDir,home=process.env.CODEX_HOME||path.join
     }
   // 来源损坏时停止连接，避免静默回退默认目录而连接到另一个 Archery 账号。
   }catch{loadError='Archery 配置来源无法读取，请重新选择并保存配置文件。';}
-  function read(){if(loadError)throw Error(loadError);return readConfig({configFile});}
+  function read({orderType}={}){if(loadError)throw Error(loadError);return readConfig({configFile,orderType});}
   // GitLab 凭据独立于 MCP 子进程环境和工作报告，解析错误不向页面传递 TOML 原文。
   function readGitlab(){
     if(loadError)throw Error(loadError);
@@ -31,9 +31,9 @@ function createArcheryConnection({dataDir,home=process.env.CODEX_HOME||path.join
       throw Error('请在工单列表配置文件的 [gitlab] 中填写 url、username 和 api_key。');
     return {url:gitlabUrl(url),username:username.trim(),token,...(config.feishu?{feishu:config.feishu}:{})};
   }
-  function snapshot(){
+  function snapshot(orderType){
     let config,error=loadError;
-    if(!error)try{config=read();}catch(cause){error=cause.archeryConfig?cause.message:'无法读取 Archery 配置，请检查文件。';}
+    if(!error)try{config=read({orderType});}catch(cause){error=cause.archeryConfig?cause.message:'无法读取 Archery 配置，请检查文件。';}
     // 快照仅暴露路径、校验说明与工具权限，不返回启动参数和环境变量。
     return {configFile,defaultFile,valid:Boolean(config),error,permissions:config?{detail:config.canDetail,approve:config.canApprove,reject:config.canReject,execute:config.canExecute}:null};
   }

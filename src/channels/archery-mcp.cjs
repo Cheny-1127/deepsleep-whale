@@ -5,6 +5,13 @@ const {parseEnv}=require('node:util');
 const {Client}=require('@modelcontextprotocol/sdk/client/index.js');
 const {StdioClientTransport}=require('@modelcontextprotocol/sdk/client/stdio.js');
 const PAGE_SIZE=20;
+// 执行阶段的工单已经通过审核。DMS 的终止状态也包含申请人撤回。
+const REVIEW_STATES={
+  pending:['workflow_manreviewing'],
+  reviewed:['workflow_review_pass','workflow_timingtask','workflow_queuing','workflow_executing',
+    'workflow_exception','workflow_finish','workflow_autoreviewwrong','workflow_abort']
+};
+const statuses=new Set(Object.values(REVIEW_STATES).flat());
 function configError(message){const error=new Error(message);error.archeryConfig=true;return error;}
 const hash=value=>crypto.createHash('sha256').update(value).digest('hex');
 
@@ -23,7 +30,7 @@ function installedMetadata(command){
 }
 
 // 只读取全局 archery 的 stdio 配置；凭据留在主进程，不复制到桌宠数据目录。
-function readArcheryConfig({home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex'),env=process.env,configFile}={}) {
+function readArcheryConfig({home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex'),env=process.env,configFile,orderType='work_order'}={}) {
   let data;
   try {
     const file=configFile||path.join(home,'config.toml');
@@ -33,8 +40,13 @@ function readArcheryConfig({home=process.env.CODEX_HOME||path.join(os.homedir(),
   const entry=data.mcp_servers?.archery;
   if(!entry)throw configError('尚未配置全局 Archery MCP，请在所选文件中添加 mcp_servers.archery。');
   if(entry.enabled===false)throw configError('全局 Archery MCP 已停用，请检查所选文件中的启用设置。');
-  if((Array.isArray(entry.enabled_tools)&&!entry.enabled_tools.includes('work_order_pending_list'))||
-    entry.disabled_tools?.includes('work_order_pending_list'))throw configError('全局 Archery MCP 未开放待审核列表工具。');
+  if(!['work_order','export_order'].includes(orderType))throw configError('工单类型无效。');
+  const allowed=action=>{
+    const name=orderType+'_'+action;
+    return (!Array.isArray(entry.enabled_tools)||entry.enabled_tools.includes(name))&&!entry.disabled_tools?.includes(name);
+  };
+  const canPending=allowed('pending_list'),canList=allowed('list');
+  if(!canPending&&(orderType==='work_order'||!canList))throw configError(orderType==='work_order'?'全局 Archery MCP 未开放待审核列表工具。':'全局 Archery MCP 未开放导出工单列表工具。');
   if(entry.url||typeof entry.command!=='string'||!path.isAbsolute(entry.command)||
     (entry.args!==undefined&&(!Array.isArray(entry.args)||!entry.args.every(v=>typeof v==='string')))||
     (entry.cwd!==undefined&&(typeof entry.cwd!=='string'||!path.isAbsolute(entry.cwd)))||
@@ -54,50 +66,50 @@ function readArcheryConfig({home=process.env.CODEX_HOME||path.join(os.homedir(),
   }catch {throw configError('Archery 服务器地址无效，请检查 MCP 的连接配置。');}
   const server={command:entry.command,args:entry.args||[],cwd:entry.cwd,env:variables};
   // 配置指纹包含账号和连接参数，更换账号或密码后必须丢弃旧会话与结果。
-  const canApprove=(!Array.isArray(entry.enabled_tools)||entry.enabled_tools.includes('work_order_approve'))&&
-    !entry.disabled_tools?.includes('work_order_approve');
-  const allowed=name=>(!Array.isArray(entry.enabled_tools)||entry.enabled_tools.includes(name))&&!entry.disabled_tools?.includes(name);
-  const canReject=allowed('work_order_terminate'),canDetail=allowed('work_order_detail'),canExecute=allowed('work_order_execute'),canList=allowed('work_order_list');
-  const fingerprint=hash(JSON.stringify({server,canApprove,canReject,canDetail,canExecute,canList,installed:installed.revision}));
+  const canApprove=canPending&&allowed('approve'),canReject=canPending&&allowed('terminate'),canDetail=allowed('detail'),canExecute=allowed('execute');
+  const fingerprint=hash(JSON.stringify({server,orderType,canPending,canApprove,canReject,canDetail,canExecute,canList,installed:installed.revision}));
   // 密码变化只使会话失效；同一账号的未知审批结果继续防重。未知启动器按配置来源保守隔离。
   const accountKey=hash(JSON.stringify(baseUrl&&metadata.ARCHERY_USERNAME?[baseUrl,metadata.ARCHERY_USERNAME]:
     [configFile||path.join(home,'config.toml'),entry.command,entry.args||[],entry.cwd||'']));
-  return {server,fingerprint,accountKey,canApprove,canReject,canDetail,canExecute,canList,baseUrl,
+  return {server,fingerprint,accountKey,orderType,canPending,canApprove,canReject,canDetail,canExecute,canList,baseUrl,
     startupMs:Math.min(120000,Math.max(1000,(Number(entry.startup_timeout_sec)||30)*1000)),
     timeoutMs:Math.min(180000,Math.max(1000,(Number(entry.tool_timeout_sec)||90)*1000))};
 }
 
 function createArcheryMcp(config) {
+  const type=config.orderType||'work_order';
+  if(!['work_order','export_order'].includes(type))throw Error('invalid_order_type');
   const client=new Client({name:'deepsleep-archery',version:'0.1.0'});
   // 不继承服务端日志，避免网络库将账号或工单内容写入桌宠日志。
   const transport=new StdioClientTransport({...config.server,stderr:'ignore'});
   let connected=false;
   return {
     async pending(page,{signal,mode='approve'}={}) {
-      if(!['approve','execute'].includes(mode)||mode==='execute'&&!config.canList)throw Error('list_unavailable');
+      if(mode==='approve'?config.canPending===false:!config.canList||!statuses.has(mode)&&mode!==(type==='export_order'?'history':'execute'))throw Error('list_unavailable');
       if(!connected){await client.connect(transport,{signal,timeout:config.startupMs});connected=true;}
-      // 审核只查我的待办；执行按已审核状态查当前账号可见工单，两个来源均只读指定页。
-      if(mode==='execute')return client.callTool({name:'work_order_list',arguments:{page,page_size:PAGE_SIZE,status:'workflow_review_pass'}},undefined,{signal,timeout:config.timeoutMs});
-      return client.callTool({name:'work_order_pending_list',arguments:{page,page_size:PAGE_SIZE}},undefined,{signal,timeout:config.timeoutMs});
+      // 导出申请保留已结束的记录，审核资格只取当前账号的待办。
+      const name=type+(mode==='approve'?'_pending_list':'_list');
+      const status=mode==='execute'?'workflow_review_pass':statuses.has(mode)?mode:null;
+      return client.callTool({name,arguments:{page,page_size:PAGE_SIZE,...(status?{status}:{})}},undefined,{signal,timeout:config.timeoutMs});
     },
     async approve(id,{signal}={}) {
       if(!config.canApprove||!connected||!Number.isSafeInteger(id)||id<1)throw new Error('approval_unavailable');
       // 不建新会话、不批量、不重试，更不追加执行 SQL。
-      return client.callTool({name:'work_order_approve',arguments:{order_ids:[id],remark:'审核通过'}},undefined,{signal,timeout:config.timeoutMs});
+      return client.callTool({name:type+'_approve',arguments:{order_ids:[id],remark:'审核通过'}},undefined,{signal,timeout:config.timeoutMs});
     },
     async reject(id,{signal,remark}={}) {
       if(!config.canReject||!connected||!Number.isSafeInteger(id)||id<1||typeof remark!=='string'||!remark.trim()||remark.trim().length>1000)throw new Error('rejection_unavailable');
       // 审核拒绝对应终止流程，不能误用提交人取消；只发送已确认的单笔编号与原因。
-      return client.callTool({name:'work_order_terminate',arguments:{order_ids:[id],remark:remark.trim()}},undefined,{signal,timeout:config.timeoutMs});
+      return client.callTool({name:type+'_terminate',arguments:{order_ids:[id],remark:remark.trim()}},undefined,{signal,timeout:config.timeoutMs});
     },
     async execute(id,{signal}={}) {
       if(!config.canExecute||!connected||!Number.isSafeInteger(id)||id<1)throw new Error('execution_unavailable');
       // 执行需独立确认，只发送一个真实工单号；受理不代表 SQL 已完成，不自动重试。
-      return client.callTool({name:'work_order_execute',arguments:{order_ids:[id]}},undefined,{signal,timeout:config.timeoutMs});
+      return client.callTool({name:type+'_execute',arguments:{order_ids:[id]}},undefined,{signal,timeout:config.timeoutMs});
     },
     async detail(id,{signal,allowLarge=false}={}) {
       if(!config.canDetail||!connected||!Number.isSafeInteger(id)||id<1||typeof allowLarge!=='boolean')throw new Error('detail_unavailable');
-      return client.callTool({name:'work_order_detail',arguments:{order_id:id,allow_large:allowLarge}},undefined,{signal,timeout:config.timeoutMs});
+      return client.callTool({name:type+'_detail',arguments:{order_id:id,allow_large:allowLarge}},undefined,{signal,timeout:config.timeoutMs});
     },
     close:()=>client.close()
   };
@@ -115,16 +127,16 @@ function payloadOf(response,maxLength=256*1024) {
   return payload;
 }
 
-function orderDetail(response,id){
+function orderDetail(response,id,orderType='work_order'){
   const limit=16*1024*1024,payload=payloadOf(response,limit),data=payload?.data;
   if(Buffer.byteLength(JSON.stringify(payload)||'')>limit)throw Error('invalid_response');
   if(payload?.status==='needs_confirmation'){
-    if(data?.order_id!==id||data.order_type!=='work_order'||!Number.isSafeInteger(data.response_bytes)||data.response_bytes<1)throw Error('invalid_response');
+    if(data?.order_id!==id||data.order_type!==orderType||!Number.isSafeInteger(data.response_bytes)||data.response_bytes<1)throw Error('invalid_response');
     return {id,needsConfirmation:true,bytes:data.response_bytes};
   }
-  // 内容记录 ID 不是工单号，必须同时核对 workflow 身份与数据工单类型。
+  // 内容记录 ID 不是工单号，必须同时核对 workflow 身份与当前工单类型。
   const workflow=data?.workflow;
-  if(payload?.status!=='success'||workflow?.id!==id||workflow.is_offline_export!==0||
+  if(payload?.status!=='success'||workflow?.id!==id||workflow.is_offline_export!==(orderType==='export_order'?1:0)||
     (data.workflow_id!==undefined&&data.workflow_id!==id))throw Error('invalid_response');
   const text=value=>{
     if(value===null||value===undefined)return '';
@@ -150,11 +162,11 @@ function approvalResult(response,id) {
   return 'unknown';
 }
 // 仅接受明确成功的摘要页，不能把混合来源总数当成待我审核数据工单总数。
-function pendingPage(response,page,mode='approve') {
+function pendingPage(response,page,mode='approve',orderType='work_order') {
   const payload=payloadOf(response),data=payload?.data,p=data?.pagination;
   if(payload?.status!=='success'||!Array.isArray(data?.items)||data.items.length>PAGE_SIZE||
     p?.page!==page||p.page_size!==PAGE_SIZE||
-    (mode==='approve'?(p.scope!=='source_page_filtered'||p.total!==null):(mode!=='execute'||p.scope!=='matching_orders'||p.total!==p.source_total))||
+    (mode==='approve'?(p.scope!=='source_page_filtered'||p.total!==null):(!statuses.has(mode)&&mode!==(orderType==='export_order'?'history':'execute')||p.scope!=='matching_orders'||p.total!==p.source_total))||
     !Number.isSafeInteger(p.source_total)||p.source_total<data.items.length||typeof p.has_more!=='boolean'||
     p.next_page!==(p.has_more?page+1:null))throw new Error('invalid_response');
   const text=value=>{
@@ -163,11 +175,11 @@ function pendingPage(response,page,mode='approve') {
     return String(value);
   };
   const items=data.items.map(item=>{
-    if(!Number.isSafeInteger(item.order_id)||item.order_id<1||item.order_type!=='work_order'||
-      (mode==='execute'&&item.status!=='workflow_review_pass'))throw new Error('invalid_response');
+    if(!Number.isSafeInteger(item.order_id)||item.order_id<1||item.order_type!==orderType||
+      (mode==='execute'&&item.status!=='workflow_review_pass')||(statuses.has(mode)&&item.status!==mode))throw new Error('invalid_response');
     return {id:item.order_id,title:text(item.title)||'（无标题）',submitter:text(item.submitter),
       instance:text(item.instance),database:text(item.database),createdAt:text(item.created_at),status:text(item.status)};
   });
   return {items,hasMore:p.has_more,sourceTotal:p.source_total};
 }
-module.exports={readArcheryConfig,createArcheryMcp,pendingPage,approvalResult,orderDetail,PAGE_SIZE};
+module.exports={readArcheryConfig,createArcheryMcp,pendingPage,approvalResult,orderDetail,PAGE_SIZE,REVIEW_STATES};

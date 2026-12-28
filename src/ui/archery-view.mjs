@@ -5,7 +5,27 @@ const $=id=>document.getElementById('archery-'+id);
 
 export function createArcheryView() {
   if(!$('view'))return;
-  const ranges=[7,15,30,0].map(days=>({value:String(days),label:days?`近 ${days} 天`:'全部'}));
+  const types=[{value:'work_order',label:'数据工单'},{value:'export_order',label:'导出工单'}];
+  const typePicker=createSelectView({picker:$('type-picker'),trigger:$('type-trigger'),options:$('type-options'),
+    label:$('type-selected'),onChange:value=>act('set-type',value)});
+  const filters=['pending','reviewed'];
+  let switchingTo='';
+  for(const name of filters){
+    const button=$('filter-'+name);
+    button.addEventListener('click',()=>{
+      if(!latest||button.getAttribute('aria-disabled')==='true'||name===latest.reviewFilter)return;
+      void act('set-review',name);
+    });
+    button.addEventListener('keydown',event=>{
+      if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key))return;
+      event.preventDefault();
+      if(button.getAttribute('aria-disabled')==='true')return;
+      const next=event.key==='Home'?'pending':event.key==='End'?'reviewed':filters.find(value=>value!==name);
+      const target=$('filter-'+next);
+      target.focus();target.click();
+    });
+  }
+  const ranges=[7,15,30,0].map(days=>({value:String(days),label:days?`近 ${days} 天`:'全部时间'}));
   const rangePicker=createSelectView({picker:$('range-picker'),trigger:$('range-trigger'),options:$('range-options'),
     label:$('range-selected'),onChange:value=>act('set-range',Number(value))});
   // busy 只锁刷新、翻页和连接设置；工单操作与详情按行锁定，处理一笔时其他工单仍可操作。
@@ -47,7 +67,7 @@ export function createArcheryView() {
         reason.addEventListener('input',()=>reason.setCustomValidity(''));
         field.append(reason);content.append(field,detail);
       }
-      confirmed=await confirmAction({owner:$('view'),title:`${label}工单 #${item.id}？`,
+      confirmed=await confirmAction({owner:$('view'),title:`${label}${item.orderType==='export_order'?'导出':''}工单 #${item.id}？`,
         message:`${item.title}\n提交人：${item.submitter||'—'}\n实例：${item.instance||'—'}\n数据库：${item.database||'—'}${executing?'\n确认后将请求执行这一笔工单的 SQL，受理后请查看最终执行结果。':''}`,
         content,confirmLabel:label,danger:rejecting,validate:rejecting?()=>{reason.setCustomValidity(reason.value.trim()?'':'请填写拒绝原因。');return reason.reportValidity();}:null});
     }catch{/* 弹窗无法展示时按取消处理，不保留待确认请求。 */}finally{
@@ -109,13 +129,31 @@ export function createArcheryView() {
     $('status').title=on?'点击暂停自动刷新':'点击开启自动刷新';
     $('error').textContent=data.error||'';$('error').hidden=!data.error;
     $('feedback').textContent=actionError||data.notice||'';
-    const when=data.lastChecked?`上次成功刷新：${new Date(data.lastChecked).toLocaleString('zh-CN')}`:'启动后自动读取待处理列表。';
-    $('checked').textContent=data.refreshing?`${when} · 正在刷新`:`${when} · ${on?'每 5 分钟自动刷新':'已暂停自动刷新'}`;
+    const exporting=data.orderType==='export_order',filter=data.reviewFilter;
+    const locked=busy||data.busy||connectionBusy||pendingRows.size>0||[...detailRows.values()].some(entry=>entry.loading);
+    typePicker.render({items:types,value:data.orderType||'work_order',disabled:locked});
+    for(const name of filters){
+      const button=$('filter-'+name);
+      const selected=(switchingTo||filter||'pending')===name;
+      button.setAttribute('aria-checked',String(selected));
+      button.setAttribute('aria-disabled',String(Boolean(locked)));
+      button.tabIndex=selected?0:-1;
+    }
+    $('pager').hidden=Boolean(filter);
+    $('list').hidden=Boolean(switchingTo);
+    const checked=data.lastChecked?new Date(data.lastChecked):null;
+    $('checked').title=checked?checked.toLocaleString('zh-CN'):'';
+    const when=checked?`更新于 ${checked.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})} · `:'';
+    $('checked').textContent=when+(data.refreshing?'正在刷新':on?'每 5 分钟自动刷新':'已暂停自动刷新');
     rangePicker.render({items:ranges,value:String(data.rangeDays??7),disabled:busy||data.refreshing});
-    $('count').textContent=`本页 ${data.items.length} 条`+(data.hiddenCount?` · 已隐藏 ${data.hiddenCount} 条`:'');
-    $('pagination').textContent=`来源第 ${data.page} 页 · ${data.hasMore?'还有下一页':'已到最后一页'}。${data.canListExecute?'待我审核与当前账号可见的待执行工单合并展示，匹配总数未知。':'待执行列表工具未开放，当前仅展示待审核工单，匹配总数未知。'}`;
-    $('empty').hidden=Boolean(data.items.length);
-    $('empty').textContent=data.hiddenCount?`本页近 ${data.rangeDays} 天没有待处理工单，选择“全部”可查看更早的工单。`:data.lastChecked?(data.hasMore?'本来源页没有待处理的数据工单，可以继续查看下一页。':'本页暂无待处理的数据工单。'):data.refreshing?'正在读取待处理列表…':'尚未取得待处理列表。';
+    $('count').textContent=filter?'最近 20 条':`本页 ${data.items.length} 条`+(data.hiddenCount?` · 已隐藏 ${data.hiddenCount} 条`:'');
+    const exportHint=data.canListExecute?(data.canPending?'显示当前账号可见的导出申请及待我审核的工单。':'仅展示可见的导出申请，待审核列表工具未开放。'):'导出列表工具未开放，当前仅展示待我审核的导出工单。';
+    $('pagination').textContent=`来源第 ${data.page} 页 · ${data.hasMore?'还有下一页':'已到最后一页'}。${exporting?exportHint:data.canListExecute?'待我审核与当前账号可见的待执行工单合并展示，匹配总数未知。':'待执行列表工具未开放，当前仅展示待审核工单，匹配总数未知。'}`;
+    $('empty').hidden=Boolean(switchingTo||data.items.length);
+    const kind=filter?(filter==='pending'?'待审核工单':'其他状态的工单'):exporting?'导出工单':'待处理的数据工单';
+    if(data.hiddenCount)$('empty').textContent=`近 ${data.rangeDays} 天没有${kind}，选择“全部时间”可查看更早的工单。`;
+    else if(!data.lastChecked)$('empty').textContent=data.refreshing?`正在读取${kind}…`:`尚未取得${kind}列表。`;
+    else $('empty').textContent=!filter&&data.hasMore?`本来源页没有${kind}，可以继续查看下一页。`:`暂无${kind}`;
     $('refresh').disabled=busy||data.refreshing;
     $('previous').disabled=busy||data.refreshing||data.page<=1;
     $('next').disabled=busy||data.refreshing||!data.hasMore;
@@ -127,13 +165,11 @@ export function createArcheryView() {
     }
     updateConnectionControl();
     // 不变的列表保留原节点，后台状态查询不会打断按钮点击。
-    const key=JSON.stringify([data.contentRevision,data.page,data.items.map(item=>item.id)]);
+    const key=JSON.stringify([data.orderType,data.contentRevision,data.page,data.items.map(item=>item.id)]);
     if(key===listKey){
       for(const item of data.items){
         const entry=detailRows.get(item.id);entry.item=item;
-        entry.title.textContent=`#${item.id} ${item.title}`;
-        entry.meta.textContent=[item.submitter&&`提交人：${item.submitter}`,item.instance&&`实例：${item.instance}`,item.database&&`数据库：${item.database}`].filter(Boolean).join(' · ');
-        entry.date.textContent=item.createdAt?`提交时间：${item.createdAt}`:'';
+        updateSummary(entry,item);
         if(entry.loaded&&entry.value&&!entry.value.needsConfirmation&&item.status&&entry.value.status!==item.status){
           // 列表轮询只更新状态，保留当前展开位置和已缓存 SQL，不重新请求完整详情。
           entry.value={...entry.value,status:item.status};
@@ -150,15 +186,15 @@ export function createArcheryView() {
       const copy=document.createElement('button'),title=document.createElement('strong'),meta=document.createElement('span'),date=document.createElement('small');
       // 工单字段统一以纯文本展示，绝不执行服务端返回的 HTML。
       copy.type='button';copy.className='archery-message';
-      title.id=`archery-title-${item.id}`;title.className='archery-title';title.textContent=`#${item.id} ${item.title}`;
+      title.id=`archery-title-${item.id}`;title.className='archery-title';
       meta.className='archery-message-meta';
-      meta.textContent=[item.submitter&&`提交人：${item.submitter}`,item.instance&&`实例：${item.instance}`,item.database&&`数据库：${item.database}`].filter(Boolean).join(' · ');
-      date.textContent=item.createdAt?`提交时间：${item.createdAt}`:'';
-      copy.append(title,meta,date);
+      const status=document.createElement('span');status.className='archery-order-status';
+      copy.append(title,meta,status,date);
       copy.disabled=data.canDetail===false;
       const box=document.createElement('section');box.className='archery-detail';box.id=`archery-detail-${item.id}`;box.hidden=true;
       box.setAttribute('aria-labelledby',title.id);
-      const entry={item,title,meta,date,trigger:copy,box,expanded:false,loaded:false,loading:false,value:null};detailRows.set(item.id,entry);
+      const entry={item,title,meta,status,date,trigger:copy,box,expanded:false,loaded:false,loading:false,value:null};
+      updateSummary(entry,item);detailRows.set(item.id,entry);
       copy.setAttribute('aria-expanded','false');copy.setAttribute('aria-pressed','false');copy.setAttribute('aria-controls',box.id);
       copy.addEventListener('click',()=>void toggleDetail(entry));
       const controls=document.createElement('div');controls.className='archery-actions';
@@ -175,7 +211,7 @@ export function createArcheryView() {
   }
   // 同屏逐行判断动作，结束等状态不显示按钮；未知审核结果也会阻止该工单进入执行。
   function updateAction(button,item,data,operation){
-    const rejecting=operation==='reject',executing=!rejecting&&item?.status==='workflow_review_pass',valid=executing||item?.status==='workflow_manreviewing';
+    const rejecting=operation==='reject',executing=!rejecting&&item?.status==='workflow_review_pass',valid=executing||item?.status==='workflow_manreviewing'&&item.reviewable!==false;
     const status=executing?(item?.executionStatus|| (item?.approvalStatus==='unknown'?'unknown':'')):item?.approvalStatus;
     const allowed=executing?data.canExecute:rejecting?data.canReject:data.canApprove;
     // 本行正在确认或等待结果时只锁本行，按钮显示处理中，其他工单不受影响。
@@ -212,8 +248,20 @@ export function createArcheryView() {
     entry.expanded=value;entry.box.hidden=!value;
     entry.trigger.setAttribute('aria-expanded',String(value));entry.trigger.setAttribute('aria-pressed',String(value));
   }
+  function orderStatus(status){
+    return ({workflow_manreviewing:'待人工审核',workflow_review_pass:'审核通过',workflow_finish:'已正常结束',workflow_abort:'已终止',
+      workflow_timingtask:'定时执行',workflow_queuing:'排队中',workflow_executing:'执行中',workflow_autoreviewwrong:'自动审核失败',workflow_exception:'执行异常'})[status]||status;
+  }
+  function updateSummary({title,meta,status,date},item){
+    title.textContent=`#${item.id} ${item.title}`;
+    meta.textContent=[item.submitter&&`提交人：${item.submitter}`,item.instance&&`实例：${item.instance}`,item.database&&`数据库：${item.database}`].filter(Boolean).join(' · ');
+    status.textContent=orderStatus(item.status)||'';
+    status.setAttribute('data-status',item.status||'');
+    date.textContent=item.createdAt||'';
+    date.title=item.createdAt?`提交时间：${item.createdAt}`:'';
+  }
   function detailMeta(data){
-    const status=({workflow_manreviewing:'待人工审核',workflow_review_pass:'审核通过',workflow_finish:'已正常结束'})[data.status]||data.status;
+    const status=orderStatus(data.status);
     return [status&&`状态：${status}`,data.group&&`资源组：${data.group}`,data.instance&&`实例：${data.instance}`,data.database&&`数据库：${data.database}`].filter(Boolean).join(' · ');
   }
   function appendDetailContent(box,data){
@@ -252,7 +300,7 @@ export function createArcheryView() {
   }
   async function loadDetail(entry,large=false,force=false){
     // 详情按行读取，可同时展开其他工单或处理审核；同一行读取完成前不重复请求。
-    if(entry.loading||latest?.canDetail===false)return;
+    if(busy||entry.loading||latest?.canDetail===false)return;
     entry.loading=true;expandDetail(entry,true);entry.box.textContent='正在读取工单详情…';render(latest);
     let data,message='';
     try{data=await invoke(large?'detail-large':force?'detail-refresh':'detail',entry.item.id);}
@@ -274,14 +322,16 @@ export function createArcheryView() {
   }
   async function act(name,value) {
     if(busy||latest?.refreshing)return;
+    if(name==='set-review')switchingTo=value;
     sequence++;busy=true;actionError='';render(latest);
-    try {render(await invoke(name,value));}
+    if(switchingTo)$('count').textContent='正在读取'+$('filter-'+value).textContent+'…';
+    try {latest=await invoke(name,value);}
     catch(error){actionError=error.message;}
-    finally {busy=false;render(latest);await sync();}
+    finally {switchingTo='';busy=false;render(latest);await sync();}
   }
   // 审核、拒绝、执行只锁定当前工单；确认框仍逐笔弹出，确认后不必等结果即可处理下一笔。
   async function actRow(name,id) {
-    if(pendingRows.has(id))return;
+    if(busy||pendingRows.has(id))return;
     pendingRows.set(id,name);actionError='';render(latest);
     try {const data=await invoke(name,id);sequence++;render(data);}
     catch(error){actionError=error.message;}
@@ -480,7 +530,7 @@ export function createArcheryView() {
     const tab=$('to-'+name),gitlab=name==='gitlab';
     tab.addEventListener('click',()=>{
       if(!$(name).hidden)return;
-      $('orders').hidden=$('count').hidden=$('refresh').hidden=gitlab;
+      $('orders').hidden=$('refresh').hidden=gitlab;
       $('gitlab').hidden=$('gitlab-refresh').hidden=!gitlab;
       for(const id of ['orders','gitlab']){
         $('to-'+id).setAttribute('aria-selected',String(id===name));

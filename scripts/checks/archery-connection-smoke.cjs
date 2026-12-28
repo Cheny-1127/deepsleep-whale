@@ -14,8 +14,8 @@ fs.writeFileSync(bootstrap,`require(${JSON.stringify(path.join(__dirname,'test-w
 const {Notification,dialog,shell}=require('electron');shell.showItemInFolder=file=>{global.connectionSmoke.opened.push(file);};shell.openPath=()=>{throw Error('不得启动默认编辑器');};Notification.isSupported=()=>false;
 global.connectionSmoke={accounts:[],selected:[],opened:[],closed:0};
 dialog.showOpenDialog=async options=>{global.connectionSmoke.selected.push(options);return {canceled:false,filePaths:[${JSON.stringify(configFile)}]};};
-// 内置实现会分别读取待审核与待执行列表，合成分页也必须符合各自的协议。
-require(${JSON.stringify(path.join(root,'src/channels/archery-mcp.cjs'))}).createArcheryMcp=config=>({close(){global.connectionSmoke.closed++;},async pending(page,{mode='approve'}={}){global.connectionSmoke.accounts.push({command:config.server.command,env:config.server.env,mode});return {structuredContent:{status:'success',data:{items:[],pagination:{page,page_size:20,total:mode==='execute'?0:null,source_total:0,has_more:false,next_page:null,scope:mode==='execute'?'matching_orders':'source_page_filtered'}}}};}});
+// 内置实现会分别读取待我审核与可见待审核列表，合成分页也必须符合各自的协议。
+require(${JSON.stringify(path.join(root,'src/channels/archery-mcp.cjs'))}).createArcheryMcp=config=>({close(){global.connectionSmoke.closed++;},async pending(page,{mode='approve'}={}){global.connectionSmoke.accounts.push({command:config.server.command,env:config.server.env,mode});return {structuredContent:{status:'success',data:{items:[],pagination:{page,page_size:20,total:mode!=='approve'?0:null,source_total:0,has_more:false,next_page:null,scope:mode!=='approve'?'matching_orders':'source_page_filtered'}}}};}});
 require(${JSON.stringify(path.join(root,'src/main.cjs'))});`);
 let app;
 (async()=>{
@@ -35,7 +35,7 @@ let app;
   await panel.locator('#archery-choose-config').click();assert.equal(await panel.locator('#archery-config-file').inputValue(),configFile);
   assert.equal(await app.evaluate(()=>global.connectionSmoke.selected[0].title),'选择工单列表配置文件');
   await panel.locator('#archery-save-config').click();await panel.waitForFunction(()=>document.querySelector('#archery-connection-state').textContent==='已连接'&&document.querySelector('#archery-save-config').disabled&&!document.querySelector('#archery-connection-options').open);
-  assert.deepEqual(await app.evaluate(()=>global.connectionSmoke.accounts),[{command,env:{},mode:'approve'},{command,env:{},mode:'execute'}]);
+  assert.deepEqual(await app.evaluate(()=>global.connectionSmoke.accounts),[{command,env:{},mode:'approve'},{command,env:{},mode:'workflow_manreviewing'}]);
   assert.equal(await panel.locator('#archery-status').textContent(),'已连接');
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'archery-connection.json'))),{configFile});assert.equal(fs.readFileSync(configFile,'utf8'),toml);
   const connection=(await panel.evaluate(()=>window.whale.archery('connection'))).value;assert.equal(connection.configFile,configFile);assert.doesNotMatch(JSON.stringify(connection),/fixture-secret|fixture-user/);

@@ -16,9 +16,18 @@ global.archerySmoke={calls:[],details:[],opened:[],approvals:[],rejections:[],or
 dialog.showMessageBox=async options=>{if(options.title==='展开完整工单详情'){global.archerySmoke.largeConfirmations.push(options);return {response:global.archerySmoke.largeConfirm?1:0};}global.archerySmoke.confirmations.push(options);return {response:global.archerySmoke.confirm?1:0};};
 const channel=require(${JSON.stringify(path.join(root,'src/channels/archery-pending.cjs'))}),create=channel.createArcheryPending;
 channel.createArcheryPending=options=>create({...options,intervalMs:1000,
-readConfig:()=>({fingerprint:'synthetic-account',baseUrl:'https://archery.example.com',canApprove:true,canReject:true,canDetail:true,canExecute:true,canList:true}),
-createClient:()=>({close(){},async pending(page,{mode='approve'}={}){global.archerySmoke.calls.push(page);if(global.archerySmoke.fail)throw Error('fixture-secret');
-const items=page===2||global.archerySmoke.rejected||global.archerySmoke.executed||(mode==='approve'?global.archerySmoke.approved:global.archerySmoke.status!=='workflow_review_pass')?[]:[{order_id:global.archerySmoke.orderId,order_type:'work_order',title:'测试工单 <img src=x onerror=alert(1)>',submitter:'测试人员',instance:'测试实例',database:'测试库',status:global.archerySmoke.status,created_at:new Date().toISOString()}];if(mode==='execute'&&global.archerySmoke.extraReady)items.push({order_id:567,order_type:'work_order',title:'同时待执行的另一笔工单',status:'workflow_review_pass'});return {structuredContent:{status:'success',data:{items,pagination:{page,page_size:20,total:mode==='execute'?42:null,source_total:42,has_more:page<3,next_page:page<3?page+1:null,scope:mode==='execute'?'matching_orders':'source_page_filtered'}}}};},async detail(id,{allowLarge}){
+readConfig:({orderType})=>({orderType,fingerprint:'synthetic-account',baseUrl:'https://archery.example.com',canApprove:true,canReject:true,canDetail:true,canExecute:true,canList:true}),
+createClient:({orderType})=>({close(){},async pending(page,{mode='approve'}={}){global.archerySmoke.calls.push(page);if(global.archerySmoke.fail)throw Error('fixture-secret');
+const smoke=global.archerySmoke,items=[],pending=mode==='approve';
+if(orderType==='export_order'&&['workflow_finish','workflow_abort','workflow_manreviewing'].includes(mode)){
+  items.push({order_id:mode==='workflow_abort'?799:800,order_type:orderType,title:'导出测试',submitter:'测试人员',status:mode,created_at:new Date(Date.now()-10*86400000).toISOString()});
+}
+if(orderType==='work_order'&&!smoke.rejected&&!smoke.executed&&smoke.status===(pending?'workflow_manreviewing':mode)){
+  items.push({order_id:smoke.orderId,order_type:orderType,title:'测试工单 <img src=x onerror=alert(1)>',submitter:'测试人员',instance:'测试实例',database:'测试库',status:smoke.status,created_at:new Date().toISOString()});
+}
+if(mode==='workflow_review_pass'&&smoke.extraReady)items.push({order_id:567,order_type:orderType,title:'另一笔待执行申请',status:mode});
+return {structuredContent:{status:'success',data:{items,pagination:{page,page_size:20,total:pending?null:items.length,source_total:items.length,has_more:false,next_page:null,scope:pending?'source_page_filtered':'matching_orders'}}}};
+},async detail(id,{allowLarge}){
 global.archerySmoke.details.push({id,allowLarge});if(global.archerySmoke.deferDetail)await new Promise(resolve=>global.archerySmoke.releaseDetail=resolve);if(global.archerySmoke.failDetail)throw Error('fixture-secret');
 if(global.archerySmoke.largeDetail&&!allowLarge)return {structuredContent:{status:'needs_confirmation',data:{order_id:id,order_type:'work_order',response_bytes:40000}}};
 return {structuredContent:{status:'success',data:{workflow_id:id,workflow:{id,is_offline_export:0,status:'workflow_manreviewing',group_name:'测试组',db_name:'测试库'},sql_content:'SELECT * FROM fixture_table; -- <img src=x onerror=alert(1)>'+String.fromCharCode(10)+('SELECT '+ 'fixture_value,'.repeat(40)+'1;'+String.fromCharCode(10)).repeat(30),review_content:[{message:'审核检查完成'}],execute_result:'尚未执行'}}};
@@ -31,20 +40,73 @@ const launch=()=>electron.launch({executablePath:require('electron'),args:[boots
   await app.firstWindow();const errors=[];
   for(const page of app.windows())page.on('pageerror',error=>errors.push(error.message));
   let panel;
-  for(let i=0;i<100;i++){panel=app.windows().find(page=>page.url().endsWith('/index.html'));if(panel)break;await new Promise(resolve=>setTimeout(resolve,50));}
+  for(let i=0;i<100;i++){panel=app.windows().find(page=>page.url().split('?')[0].endsWith('/index.html'));if(panel)break;await new Promise(resolve=>setTimeout(resolve,50));}
   assert.ok(panel);await panel.locator('#nav-archery').click();
   await panel.waitForFunction(()=>document.querySelectorAll('.archery-order').length===1);
   assert.ok(await panel.locator('#home-view').isHidden());assert.ok(await panel.locator('#mail-view').isHidden());
-  assert.equal(await panel.locator('.archery-order img').count(),0);assert.match(await panel.locator('#archery-count').textContent(),/本页 1 条/);
+  assert.equal(await panel.locator('.archery-order img').count(),0);assert.equal(await panel.locator('.archery-footer #archery-count').textContent(),'最近 20 条');
   assert.deepEqual(await app.evaluate(()=>global.archerySmoke.details),[]);
+  const chooseType=async label=>{
+    await panel.locator('#archery-type-trigger').click();
+    await panel.locator('#archery-type-options').getByRole('option',{name:label,exact:true}).click();
+    await panel.waitForFunction(label=>document.querySelector('#archery-type-selected').textContent===label,label);
+  };
+  assert.equal(await panel.locator('#archery-type-selected').textContent(),'数据工单');
+  const segments=()=>panel.locator('.archery-segments');
+  const selected=async name=>panel.waitForFunction(name=>{
+    const radio=document.querySelector('.archery-segments [aria-checked=true]');
+    return radio?.textContent===name&&radio.getAttribute('aria-disabled')==='false'&&!document.querySelector('#archery-list').hidden;
+  },name);
+  const selectReview=async name=>{
+    await segments().getByRole('radio',{name,exact:true}).click();await selected(name);
+  };
+  await selected('待审核');
+  const range=panel.locator('#archery-range-selected');
+  assert.equal(await range.textContent(),'近 7 天');
+  await panel.locator('#archery-range-trigger').click();
+  await panel.locator('#archery-range-options').getByRole('option',{name:'近 15 天'}).click();
+  await selected('待审核');
+  await panel.locator('#archery-refresh').click();
+  await selected('待审核');
+  assert.equal(await range.textContent(),'近 15 天');
+  await chooseType('导出工单');
+  assert.equal(await range.textContent(),'近 15 天');
+  assert.match(await panel.locator('.archery-message').textContent(),/导出测试.*待人工审核/);
+  assert.equal(await panel.locator('.archery-actions button:visible').count(),0);
+  assert.deepEqual(await segments().getByRole('radio').allTextContents(),['待审核','其他状态']);
+  await selectReview('待审核');
+  await segments().getByRole('radio',{name:'待审核'}).press('ArrowRight');
+  await selected('其他状态');
+  assert.equal(await range.textContent(),'近 15 天');
+  assert.equal(await panel.locator('.archery-message').count(),2);
+  assert.match(await panel.locator('#archery-list').textContent(),/已正常结束.*已终止/);
+  assert.equal(await panel.locator('#archery-pager').isHidden(),true);
+  assert.equal(await segments().locator('[aria-checked=true]').count(),1);
+  await panel.waitForFunction(()=>{
+    const track=document.querySelector('.archery-segments'),thumb=getComputedStyle(track,'::before');
+    return Math.abs(new DOMMatrix(thumb.transform).m41-parseFloat(thumb.width))<0.1;
+  });
+  await panel.screenshot({path:path.join(root,'out/archery-export-orders.png'),fullPage:true});
+  await chooseType('数据工单');await selected('其他状态');
+  assert.equal(await panel.locator('.archery-order').count(),0);
+  assert.equal(await panel.locator('#archery-empty').textContent(),'暂无其他状态的工单');
+  await panel.emulateMedia({reducedMotion:'reduce'});
+  await selectReview('待审核');
+  assert.equal(await segments().evaluate(el=>getComputedStyle(el,'::before').transitionDuration),'0s');
+  await panel.emulateMedia({reducedMotion:'no-preference'});
+  assert.match(await panel.locator('.archery-message').textContent(),/测试工单/);
   const reject=panel.locator('.archery-actions').getByRole('button',{name:'审核拒绝',exact:true});
   for(const width of [760,1060]){
-    await app.evaluate(({BrowserWindow},width)=>{const win=BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('/index.html'));win.setMinimumSize(640,600);win.setSize(width,900);},width);
+    await app.evaluate(({BrowserWindow},width)=>{const win=BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().split('?')[0].endsWith('/index.html'));win.setMinimumSize(640,600);win.setSize(width,900);},width);
     const layout=await panel.locator('.archery-order').evaluate(row=>{
       const buttons=[...row.querySelectorAll('.archery-actions button')].map(b=>b.getBoundingClientRect());
       return {sameHeight:buttons[0].height===buttons[1].height,aligned:buttons[0].top===buttons[1].top,separate:buttons[0].right<=buttons[1].left,overflow:document.querySelector('main').scrollWidth>document.querySelector('main').clientWidth};
     });
     assert.deepEqual(layout,{sameHeight:true,aligned:true,separate:true,overflow:false});
+    const filters=await panel.locator('.archery-segments,.archery-filters .ui-select-trigger').evaluateAll(els=>els.map(el=>{
+      const {top,height}=el.getBoundingClientRect();return [top,height];
+    }));
+    assert.deepEqual(filters,[filters[0],filters[0],filters[0]],'状态、类型和时间筛选等高同排');
     await panel.locator('.archery-message').hover();
     assert.equal(await panel.locator('.archery-order').evaluate(row=>getComputedStyle(row).backgroundColor!=='rgba(0, 0, 0, 0)'&&getComputedStyle(row.querySelector('.archery-message')).backgroundColor==='rgba(0, 0, 0, 0)'),true,'整行统一高亮，摘要不再形成独立色块');
     await panel.screenshot({path:path.join(root,`out/archery-review-actions-${width}.png`),fullPage:true});
@@ -90,12 +152,11 @@ const launch=()=>electron.launch({executablePath:require('electron'),args:[boots
   await panel.locator('.archery-message').click();assert.equal((await app.evaluate(()=>global.archerySmoke.details)).length,1,'收起后展开不重复请求');
   assert.equal(await panel.getByRole('button',{name:/在浏览器打开|查看详情|打开工单/}).count(),0);
   assert.deepEqual(await app.evaluate(()=>global.archerySmoke.opened),[]);
-  await panel.locator('#archery-next').click();await panel.waitForFunction(()=>document.querySelector('#archery-pagination').textContent.includes('第 2 页'));
-  assert.match(await panel.locator('#archery-empty').textContent(),/继续查看下一页/);assert.equal(await panel.locator('#archery-next').isDisabled(),false);
-  await panel.locator('#archery-previous').click();await panel.waitForFunction(()=>document.querySelectorAll('.archery-order').length===1);
+  await selectReview('其他状态');await selectReview('待审核');
   await panel.locator('.archery-message').click();await panel.waitForFunction(()=>document.querySelector('.archery-detail pre'));
-  assert.equal((await app.evaluate(()=>global.archerySmoke.details)).length,1,'翻页后复用详情缓存');
-  await app.evaluate(()=>{global.archerySmoke.status='workflow_review_pass';});await panel.locator('#archery-refresh').click();
+  assert.equal((await app.evaluate(()=>global.archerySmoke.details)).length,1,'切换分段后复用详情缓存');
+  await app.evaluate(()=>{global.archerySmoke.status='workflow_review_pass';});await selectReview('其他状态');
+  await panel.locator('.archery-message').click();
   await panel.waitForFunction(()=>document.querySelector('.archery-detail-meta').textContent.includes('审核通过'));
   assert.equal(await panel.locator('.archery-detail').isHidden(),false);assert.equal((await app.evaluate(()=>global.archerySmoke.details)).length,1,'更新状态不重复读取 SQL');
   await app.evaluate(()=>{global.archerySmoke.failDetail=true;});await panel.getByRole('button',{name:'重新加载详情',exact:true}).click();
@@ -123,13 +184,13 @@ const launch=()=>electron.launch({executablePath:require('electron'),args:[boots
   await panel.waitForFunction(()=>document.querySelector('.archery-detail pre')?.textContent.includes('fixture_table'));
   fs.mkdirSync(path.join(root,'out'),{recursive:true});
   for(const width of [760,1060]){
-    await app.evaluate(({BrowserWindow},width)=>{const win=BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('/index.html'));win.setMinimumSize(640,600);win.setSize(width,1000);},width);
+    await app.evaluate(({BrowserWindow},width)=>{const win=BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().split('?')[0].endsWith('/index.html'));win.setMinimumSize(640,600);win.setSize(width,1000);},width);
     assert.equal(await panel.evaluate(()=>document.querySelector('main').scrollWidth>document.querySelector('main').clientWidth),false);
     await panel.screenshot({path:path.join(root,`out/archery-detail-${width}.png`),fullPage:true});
   }
   const cacheFile=path.join(dir,'archery-details.enc');assert.ok(fs.existsSync(cacheFile));assert.equal(fs.readFileSync(cacheFile).includes(Buffer.from('fixture_table')),false);
   await app.close();app=await launch();await app.firstWindow();panel=null;
-  for(let i=0;i<100;i++){panel=app.windows().find(page=>page.url().endsWith('/index.html'));if(panel)break;await new Promise(resolve=>setTimeout(resolve,50));}
+  for(let i=0;i<100;i++){panel=app.windows().find(page=>page.url().split('?')[0].endsWith('/index.html'));if(panel)break;await new Promise(resolve=>setTimeout(resolve,50));}
   assert.ok(panel);panel.on('pageerror',error=>errors.push(error.message));await panel.locator('#nav-archery').click();
   await panel.waitForFunction(()=>document.querySelector('.archery-message')&&!document.querySelector('.archery-message').disabled);
   await panel.locator('.archery-message').click();await panel.waitForFunction(()=>document.querySelector('.archery-detail pre')?.textContent.includes('fixture_table'));
@@ -143,7 +204,7 @@ const launch=()=>electron.launch({executablePath:require('electron'),args:[boots
   assert.equal(await confirmation.locator('.ui-confirm-actions .outline').evaluate(el=>el===document.activeElement),true,'默认聚焦取消');
   assert.deepEqual(await app.evaluate(()=>global.archerySmoke.approvals),[],'弹窗展示不审批');
   for(const width of [760,1060]){
-    await app.evaluate(({BrowserWindow},width)=>{const win=BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('/index.html'));win.setMinimumSize(640,600);win.setSize(width,900);},width);
+    await app.evaluate(({BrowserWindow},width)=>{const win=BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().split('?')[0].endsWith('/index.html'));win.setMinimumSize(640,600);win.setSize(width,900);},width);
     assert.equal(await confirmation.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;}),true);
     assert.equal(await confirmation.locator('pre').first().evaluate(el=>el.scrollHeight>el.clientHeight),true,'长 SQL 在详情区内滚动');
     assert.equal(await confirmation.locator('.ui-confirm-actions .primary').evaluate(el=>{const r=el.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;}),true,'审核按钮保持可见');
@@ -164,31 +225,17 @@ const launch=()=>electron.launch({executablePath:require('electron'),args:[boots
   assert.deepEqual(await app.evaluate(()=>global.archerySmoke.approvals),[],'点击取消不审批');
   assert.deepEqual(await app.evaluate(()=>global.archerySmoke.confirmations),[],'审核不使用系统对话框');
   assert.deepEqual(await app.evaluate(()=>global.archerySmoke.opened),[]);
-  // 同一屏直接同时显示审核与执行，用户无需先选择操作类型。
-  await app.evaluate(()=>{global.archerySmoke.extraReady=true;});await panel.locator('#archery-refresh').click();
-  await panel.waitForFunction(()=>document.querySelectorAll('.archery-order').length===2);
-  assert.equal(await panel.locator('.archery-actions').getByRole('button',{name:'审核通过',exact:true}).count(),1);
+  await app.evaluate(()=>{global.archerySmoke.extraReady=true;});await selectReview('其他状态');
+  assert.equal(await panel.locator('.archery-actions').getByRole('button',{name:'审核通过',exact:true}).count(),0);
   assert.equal(await panel.locator('.archery-actions').getByRole('button',{name:'执行',exact:true}).count(),1);
-  assert.equal(await panel.locator('[id^="archery-mode-"]').count(),0);
-  for(const width of [760,1060]){
-    await app.evaluate(({BrowserWindow},width)=>{const win=BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('/index.html'));win.setSize(width,900);},width);
-    assert.equal(await panel.evaluate(()=>document.querySelector('main').scrollWidth>document.querySelector('main').clientWidth),false);
-    await panel.screenshot({path:path.join(root,`out/archery-unified-${width}.png`),fullPage:true});
-  }
-  await app.evaluate(()=>{global.archerySmoke.extraReady=false;});await panel.locator('#archery-refresh').click();
-  await panel.waitForFunction(()=>document.querySelectorAll('.archery-order').length===1);
-  await panel.locator('.archery-message').click();await panel.waitForFunction(()=>document.querySelector('.archery-detail pre'));
-  await panel.evaluate(()=>{window.originalPendingRow=document.querySelector('.archery-order');});
+  await app.evaluate(()=>{global.archerySmoke.extraReady=false;});await selectReview('待审核');
   await approve.click();await confirmation.waitFor({state:'visible'});
   await confirmation.getByRole('button',{name:'审核通过',exact:true}).click();
-  await panel.waitForFunction(()=>document.querySelector('.archery-actions button')?.textContent==='执行'&&!document.querySelector('.archery-actions button').disabled);
-  assert.equal(await panel.evaluate(()=>document.querySelector('.archery-order')===window.originalPendingRow),true,'状态变化保留原行');
-  assert.equal(await panel.locator('.archery-detail').isHidden(),false,'审核后保留已展开详情');
+  await panel.waitForFunction(()=>document.querySelectorAll('.archery-order').length===0);
   assert.deepEqual(await app.evaluate(()=>global.archerySmoke.approvals),[566]);
   assert.deepEqual(await app.evaluate(()=>global.archerySmoke.executions),[],'审核通过绝不连带执行');
-  await panel.waitForFunction(()=>document.querySelector('.archery-actions button')?.textContent==='执行'&&!document.querySelector('.archery-actions button').disabled);
-  assert.equal(await panel.getByRole('button',{name:'审核通过',exact:true}).count(),0);
-  assert.match(await panel.locator('#archery-pagination').textContent(),/合并展示/);
+  await selectReview('其他状态');
+  await panel.locator('.archery-message').click();
   await panel.waitForFunction(()=>document.querySelector('.archery-detail-meta')?.textContent.includes('审核通过'));
   assert.deepEqual(await app.evaluate(()=>global.archerySmoke.details),[],'审核后原行继续复用详情缓存');
   const execute=panel.locator('.archery-actions').getByRole('button',{name:'执行',exact:true});
@@ -201,7 +248,7 @@ const launch=()=>electron.launch({executablePath:require('electron'),args:[boots
   assert.deepEqual(await app.evaluate(()=>global.archerySmoke.executions),[],'取消执行不调用 MCP');
   await panel.waitForFunction(()=>!document.querySelector('.archery-actions button').disabled);
   for(const width of [760,1060]){
-    await app.evaluate(({BrowserWindow},width)=>{const win=BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().endsWith('/index.html'));win.setSize(width,900);},width);
+    await app.evaluate(({BrowserWindow},width)=>{const win=BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().split('?')[0].endsWith('/index.html'));win.setSize(width,900);},width);
     assert.equal(await panel.evaluate(()=>document.querySelector('main').scrollWidth>document.querySelector('main').clientWidth),false);
     await panel.screenshot({path:path.join(root,`out/archery-processing-${width}.png`),fullPage:true});
   }
@@ -215,7 +262,7 @@ const launch=()=>electron.launch({executablePath:require('electron'),args:[boots
 
   await app.evaluate(()=>{global.archerySmoke.orderId=568;global.archerySmoke.executed=false;global.archerySmoke.approved=false;global.archerySmoke.status='workflow_manreviewing';});
   const currentReject=panel.locator('.archery-actions').getByRole('button',{name:'审核拒绝',exact:true});
-  await panel.locator('#archery-refresh').click();await currentReject.waitFor({state:'visible'});
+  await selectReview('待审核');await currentReject.waitFor({state:'visible'});
   await currentReject.click();await confirmation.waitFor({state:'visible'});
   assert.match(await confirmation.locator('h2').textContent(),/审核拒绝工单 #568/);
   await confirmation.getByRole('textbox',{name:'拒绝原因',exact:true}).fill('  请补充回滚方案  ');
@@ -229,5 +276,5 @@ const launch=()=>electron.launch({executablePath:require('electron'),args:[boots
   const count=await app.evaluate(()=>global.archerySmoke.calls.length);
   await panel.waitForTimeout(1400);assert.ok((await app.evaluate(()=>global.archerySmoke.calls.length))>count,'polling continues with the page hidden');
   assert.deepEqual(await app.evaluate(()=>global.testWindowPolicy.events),[]);
-  assert.deepEqual(errors,[]);console.log('Archery UI smoke OK: SQL/results without review, cached paging and restart, status-only refresh, explicit reload, large-content consent, hidden layouts, in-app approval with on-demand details and cached preview, Enter/Esc/navigation cancellation, unified review/execution list with mixed actions and automatic verified status transition, one-order approval, reason-required rejection and execution with separate confirmation, cancellation, cached SQL and IPC isolation');
+  assert.deepEqual(errors,[]);console.log('Archery UI smoke OK: SQL/results without review, cached segment switching and restart, status-only refresh, explicit reload, large-content consent, hidden layouts, in-app approval with on-demand details and cached preview, Enter/Esc/navigation cancellation, segmented review and execution with verified status transitions, one-order approval, reason-required rejection and execution with separate confirmation, cancellation, cached SQL and IPC isolation');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{if(app)await app.close();fs.rmSync(dir,{recursive:true,force:true});});
