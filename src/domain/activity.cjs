@@ -7,7 +7,7 @@ const { SOURCES, sourceOf, sourceOfSession, rawEventAllowed } = require('../shar
 const fallbackTitle = id => `聊天 ${id.slice(-8)}`;
 const cleanTitle = title => typeof title === 'string' ? title.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,160) : '';
 
-// 事件桥只传事件类型、会话和轮次标识；不保留提示词、工具输入或聊天正文。
+// 事件桥只传状态元数据，不保留提示词、工具输入或聊天正文。
 function sanitizeEvent(input) {
   if (!input || !EVENTS.has(input.hook_event_name)) return null;
   const id = value => typeof value === 'string' && /^[a-zA-Z0-9_.:-]{1,160}$/.test(value) ? value : null;
@@ -27,6 +27,21 @@ function sanitizeEvent(input) {
   // 仅保留调用标识和名称用于匹配；工具输入和返回正文始终丢弃。
   if(['PreToolUse','PermissionRequest','PostToolUse'].includes(event.hook_event_name)) {
     for(const key of ['tool_use_id','tool_name'])if(id(input[key]))event[key]=input[key];
+  }
+  if(source==='codex'&&event.hook_event_name==='PostToolUse'&&event.tool_name==='request_user_input_async'&&event.tool_use_id&&
+    Number.isInteger(input.question_count)&&input.question_count>0&&input.question_count<=10)event.question_count=input.question_count;
+  if(source==='codex'&&event.hook_event_name==='UserPromptSubmit'&&Array.isArray(input.answer_ids)) {
+    const ids=new Set();
+    for(const raw of input.answer_ids) {
+      if(typeof raw!=='string'||raw.length>220)continue;
+      try {
+        const parts=JSON.parse(raw);
+        if(Array.isArray(parts)&&parts.length===3&&parts[0]==='request_user_input_async'&&id(parts[1])&&
+          Number.isInteger(parts[2])&&parts[2]>=0&&parts[2]<10)ids.add(JSON.stringify(parts));
+      } catch {}
+      if(ids.size>=16)break;
+    }
+    if(ids.size)event.answer_ids=[...ids];
   }
   return event;
 }
@@ -144,6 +159,8 @@ class Activity {
     if(!tools.syncApproval(waiting,active,requests))return false;
     const updated={...session,state:tools.pending.size?'approval':active?tools.state():'idle'};
     if(updated.state!=='approval')delete updated.approvalSince;
+    if(updated.state==='idle') {tools.unanswered.clear();delete updated.unanswered;}
+    if(updated.state!=='approval'&&updated.state!=='question'&&!updated.unanswered)delete updated.pendingSince;
     this.sessions.set(sessionId,updated);
     if(this.last?.session_id===sessionId)this.last=updated;
     return true;
@@ -168,7 +185,16 @@ class Activity {
     if (state === 'completed' && (event.turn_id !== 'unknown' ? this.seen.has(key) : previous?.state === 'completed' || (!previous && this.seen.has(key)))) return null;
     let tools=this.tools.get(event.session_id);
     const newTurn=tools && event.turn_id!=='unknown' && tools.turnId!=='unknown' && tools.turnId!==event.turn_id;
-    if(event.hook_event_name==='UserPromptSubmit' || !tools || (newTurn&&tools.ended) || (tools.ended&&event.hook_event_name==='PreToolUse'&&event.turn_id==='unknown')) {
+    // Codex 会把插入的回答也发成 UserPromptSubmit，不能重建本轮或清掉并行审批。
+    const prompt=event.hook_event_name==='UserPromptSubmit';
+    if(event.answer_ids&&(!tools||tools.ended||newTurn))return null;
+    const continuing=prompt&&tools&&!tools.ended&&!newTurn&&tools.hasQuestions()&&
+      (event.answer_ids||event.turn_id!=='unknown'&&event.turn_id===tools.turnId);
+    if(continuing) {
+      if(event.answer_ids)tools.answer(event.answer_ids);
+      state=tools.state();
+    } else if(event.answer_ids)return null;
+    else if(prompt || !tools || (newTurn&&tools.ended) || (tools.ended&&event.hook_event_name==='PreToolUse'&&event.turn_id==='unknown')) {
       // 已结束轮次的迟到工具事件不能被当作另一轮开始。
       if(event.turn_id!=='unknown' && ['PreToolUse','PermissionRequest','PostToolUse'].includes(event.hook_event_name) && this.seen.has(`${event.session_id}:${event.turn_id}:Stop`))return null;
       tools=new ToolActivity(event.turn_id);this.tools.set(event.session_id,tools);
@@ -184,8 +210,14 @@ class Activity {
       this.seen.add(key);
       if (this.seen.size > 500) this.seen.delete(this.seen.values().next().value);
     }
+    delete event.answer_ids;
+    delete event.question_count;
     this.last = { ...event, title:cleanTitle(chat.title)||this.sessions.get(event.session_id)?.title||fallbackTitle(event.session_id), state, time:this.clock() };
     if(state==='approval')this.last.approvalSince=previous?.state==='approval'?(previous.approvalSince??previous.time):this.last.time;
+    if(tools.unanswered.size)this.last.unanswered=tools.unanswered.size;
+    if(state==='approval'||state==='question'||this.last.unanswered) {
+      this.last.pendingSince=previous?.turn_id===event.turn_id?(previous.pendingSince??this.last.time):this.last.time;
+    }
     // 用户继续这个聊天，说明已经回到它；旧提醒不再跨轮次积累。
     if(event.hook_event_name==='UserPromptSubmit')this.notices=this.notices.filter(item=>item.session_id!==event.session_id);
     if (state==='completed') {
@@ -206,15 +238,15 @@ class Activity {
   }
   snapshot() {
     // 客户端退出只过滤展示快照；重开后恢复完成记录，执行中状态等待新的 Hook。
-    // 多聊天并行时：等待批准优先，其次是仍在工作的会话，最后才是最近事件。
+    // 异步问题可以和执行中并存，待处理按会话计数。权限检查优先于提问。
     // 某个聊天回复结束，不能盖过另一个聊天尚未处理的批准请求。
     const sessions = [...this.sessions.values()].filter(item=>this.sourceRunning[sourceOf(item)]!==false);
     const notices=this.notices.filter(item=>this.sourceRunning[sourceOf(item)]!==false);
     const last=this.last&&this.sourceRunning[sourceOf(this.last)]!==false?this.last:null;
-    const pending = sessions.filter(s => s.state === 'approval').length;
+    const pending = sessions.filter(s => s.pendingSince!=null).length;
     const working = sessions.filter(s => ['working','thinking'].includes(s.state)).length;
     const active = sessions.filter(s => ['working','thinking'].includes(s.state)).at(-1);
-    return { state: pending ? 'approval' : active?.state || last?.state || 'idle', pending, working, count: this.count, last,
+    return { state: sessions.some(s=>s.state==='approval')?'approval':pending?'question':active?.state || last?.state || 'idle', pending, working, count: this.count, last,
       sessions:sessions.reverse(),notices,unread:notices.length };
   }
 }

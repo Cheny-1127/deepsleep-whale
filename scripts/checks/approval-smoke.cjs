@@ -27,12 +27,12 @@ function sendRuntime(id,waiting){runtimeStates.set(id,waiting);const revision=(r
 const server=net.createServer(c=>{clients.add(c);c.on('close',()=>clients.delete(c));let b=Buffer.alloc(0);c.on('data',chunk=>{b=Buffer.concat([b,chunk]);while(b.length>=4&&b.length>=b.readUInt32LE(0)+4){const n=b.readUInt32LE(0),m=JSON.parse(b.subarray(4,n+4));b=b.subarray(n+4);received.push(m);if(m.method==='initialize')c.write(frame({type:'response',method:'initialize',requestId:m.requestId,resultType:'success',result:{clientId:'pet-observer'}}));if(m.method==='thread-stream-following-changed'){if(m.params.following){watched.add(m.params.conversationId);sendRuntime(m.params.conversationId,runtimeStates.get(m.params.conversationId));}else watched.delete(m.params.conversationId);}}});});
 const snapshot=()=>panel.evaluate(()=>window.whale.snapshot());
 async function wait(predicate){const deadline=Date.now()+12000;while(!await predicate()){if(Date.now()>deadline)throw Error('状态等待超时 '+JSON.stringify(await snapshot()));await new Promise(r=>setTimeout(r,50));}}
-async function hook(name,id){const before=(await snapshot()).activity.count;await new Promise((resolve,reject)=>{const c=net.createConnection(path.join(dir,'events.sock'),()=>c.write(JSON.stringify({hook_event_name:name,session_id:id,turn_id:'round',tool_name:'Bash',tool_use_id:name==='PermissionRequest'?undefined:'long-command'})+'\n'));c.on('data',()=>{});c.on('close',resolve);c.on('error',reject);});await wait(async()=> (await snapshot()).activity.count>before);}
+async function hook(name,id,extra={}){const before=(await snapshot()).activity.count;await new Promise((resolve,reject)=>{const c=net.createConnection(path.join(dir,'events.sock'),()=>c.write(JSON.stringify({hook_event_name:name,session_id:id,turn_id:'round',tool_name:'Bash',tool_use_id:name==='PermissionRequest'?undefined:'long-command',...extra})+'\n'));c.on('data',()=>{});c.on('close',resolve);c.on('error',reject);});await wait(async()=> (await snapshot()).activity.count>before);}
 (async()=>{try{
  const file=path.join(home,'ipc','ipc.sock');server.listen(file);await once(server,'listening');fs.chmodSync(file,0o600);
  app=await electron.launch({executablePath:require('electron'),args:[bootstrap],env:{...process.env,CODEX_HOME:home,WHALE_CODEX_BIN:bin,WHALE_DATA_DIR:dir}});
  const errors=[];app.on('window',p=>p.on('pageerror',e=>errors.push(e.message)));
- await app.firstWindow();await wait(async()=>{panel=app.windows().find(p=>p.url().endsWith('/index.html'));pet=app.windows().find(p=>p.url().endsWith('/pet.html'));return panel&&pet;});
+ await app.firstWindow();await wait(async()=>{panel=app.windows().find(p=>new URL(p.url()).pathname.endsWith('/index.html'));pet=app.windows().find(p=>p.url().endsWith('/pet.html'));return panel&&pet;});
  await wait(async()=>{const s=await snapshot();return s.bridge&&s.hookAvailability.codex.state==='checked';});
  for(const id of ids){await hook('PreToolUse',id);await hook('PermissionRequest',id);}
  await wait(async()=>watched.size===2&&(await snapshot()).activity.pending===2&&(await snapshot()).codexApprovalSync.lastSyncedAt>0);
@@ -67,6 +67,28 @@ async function hook(name,id){const before=(await snapshot()).activity.count;awai
  await panel.evaluate(()=>window.whale.action('hook-event',{source:'codex',event:'PermissionRequest',enabled:false}));
  await wait(async()=>watched.size===0);
  assert.equal((await snapshot()).activity.working,2,'关闭单项接收只停止状态订阅');
+ // 提问不依赖审批观察器。异步问题在两个分类中指向同一聊天，切换时状态文案不串行。
+ const blocking={tool_use_id:'ask',tool_name:'request_user_input'};
+ await hook('PreToolUse',ids[0],blocking);
+ await hook('PostToolUse',ids[1],{tool_use_id:'ask2',tool_name:'request_user_input_async',question_count:2});
+ await wait(async()=>await pet.locator('.question-row').count()===2);
+ assert.deepEqual(await pet.locator('.question-row').allTextContents(),['等待输入 · 授权测试 0','等待回答（2） · 授权测试 1']);
+ assert.equal((await snapshot()).state,'question');
+ assert.equal((await snapshot()).execution.count,1);
+ await pet.locator('.question-row').last().click();
+ assert.equal((await app.evaluate(()=>global.openedChatURLs)).at(-1),`codex://threads/${ids[1]}`);
+ await pet.locator('#busy-alert').click();
+ await wait(async()=>await pet.locator('.completion-row').count()===1);
+ assert.equal(await pet.locator('.completion-row').textContent(),'授权测试 1');
+ await pet.locator('#pending-alert').click();
+ await hook('PostToolUse',ids[0],blocking);
+ const reply=i=>hook('UserPromptSubmit',ids[1],{answer_ids:[JSON.stringify(['request_user_input_async','ask2',i])]});
+ await reply(1);
+ await wait(async()=>await pet.locator('.question-row').count()===1&&await pet.locator('.question-row').textContent()==='等待回答（1） · 授权测试 1');
+ await reply(0);
+ await wait(async()=>await pet.locator('#pending-alert').isHidden());
+ assert.equal((await snapshot()).activity.working,2);
+ assert.equal((await snapshot()).activity.unread,0);
  // 完成通知打开失败保留未读，成功后才标为已读。
  await hook('Stop',ids[0]);
  await wait(async()=>(await snapshot()).activity.unread===1);

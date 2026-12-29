@@ -173,3 +173,49 @@ test('pending tasks retain arrival order through repeated permission events and 
  queue=activity.snapshot().sessions.filter(item=>item.state==='approval').sort((a,b)=>a.approvalSince-b.approvalSince);
  assert.deepEqual(queue.map(item=>item.session_id),['second','first']);
 });
+
+const asyncQuestion=(id,count)=>({...tool('PostToolUse',id,'request_user_input_async'),question_count:count});
+const answer=(id,...indices)=>({...event('UserPromptSubmit'),answer_ids:indices.map(i=>JSON.stringify(['request_user_input_async',id,i]))});
+test('Codex blocking input waits for its own tool return, independently of parallel tools and approvals',()=>{
+ const a=new Activity();
+ a.accept(tool('PreToolUse','ask','request_user_input'));
+ a.accept(tool('PreToolUse','parallel'));
+ assert.equal(a.snapshot().state,'question');assert.equal(a.snapshot().working,0);
+ a.accept(tool('PermissionRequest','parallel'));
+ assert.equal(a.snapshot().state,'approval');assert.equal(a.snapshot().pending,1);
+ a.accept(tool('PostToolUse','parallel'));
+ assert.equal(a.snapshot().state,'question');
+ a.accept(tool('PostToolUse','ask','request_user_input'));
+ assert.equal(a.snapshot().pending,0);assert.equal(a.snapshot().state,'thinking');
+ a.accept({...tool('PreToolUse','ask','request_user_input','turn','claude:other'),source:'claude'});
+ assert.equal(a.snapshot().pending,0);
+});
+test('async questions count once per chat while working, and only matching replies consume individual questions',()=>{
+ const a=new Activity();
+ a.accept(asyncQuestion('a',2));a.accept(asyncQuestion('b',1));
+ a.accept(tool('PreToolUse','parallel'));
+ a.accept(event('UserPromptSubmit'));
+ a.accept(answer('b',8));a.accept(answer('a',1,1));a.accept(answer('a',1));
+ assert.equal(a.snapshot().last.unanswered,2);
+ assert.equal(a.snapshot().pending,1);assert.equal(a.snapshot().working,1);
+ assert.equal(a.snapshot().state,'question');
+ a.accept(tool('PermissionRequest','parallel'));a.accept(answer('a',0));
+ assert.equal(a.snapshot().state,'approval');assert.equal(a.snapshot().last.unanswered,1);
+ a.accept(tool('PostToolUse','parallel'));assert.equal(a.snapshot().state,'question');
+ a.accept(answer('b',0));
+ assert.equal(a.snapshot().pending,0);assert.equal(a.snapshot().working,1);
+ assert.equal(a.snapshot().unread,0);assert.equal(a.accept(asyncQuestion('a',2)),null);
+});
+test('early async answers, ended rounds and late answers cannot recreate pending questions',()=>{
+ for(const end of ['Stop','SessionEnd','Interrupt']) {
+  const a=new Activity();
+  a.accept(tool('PreToolUse','a','request_user_input_async'));a.accept(answer('a',1));
+  assert.equal(a.accept(asyncQuestion('a',2)).unanswered,1);
+  a.accept(event(end));assert.equal(a.snapshot().pending,0);
+  assert.equal(a.accept(answer('a',0)),null);
+  assert.equal(a.accept(asyncQuestion('late',1)),null);
+ }
+ const a=new Activity();a.accept(asyncQuestion('a',2));a.accept(event('UserPromptSubmit','chat-1','new'));
+ assert.equal(a.snapshot().pending,0);assert.equal(a.accept(answer('a',0)),null);
+ assert.equal(a.snapshot().last.turn_id,'new');
+});

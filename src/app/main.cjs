@@ -154,8 +154,8 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
     });
     const reminderItems=[...(modules.enabled('planner')?planner?.summary().active||[]:[]).map(item=>({...item,kind:'reminder'})),...reportConflicts];
     const items=tasks.sessions.filter(item=>['thinking','working'].includes(item.state));
-    const pendingItems=tasks.sessions.filter(item=>item.state==='approval')
-      .sort((a,b)=>(a.approvalSince??a.time)-(b.approvalSince??b.time));
+    const pendingItems=tasks.sessions.filter(item=>item.pendingSince!=null)
+      .sort((a,b)=>a.pendingSince-b.pendingSince);
     return {items,count:items.length,pendingItems,pendingCount:pendingItems.length,reminderItems,reminderCount:reminderItems.length};
   }
   function snapshot() {
@@ -175,7 +175,7 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
     if (execution.pendingCount<=threshold) pendingExpanded=false;
     if (execution.reminderCount<=threshold) remindersExpanded=false;
     codexRuntime.setSessions(canObserveCodexApproval()
-      ?tasks.sessions.filter(s=>sourceOf(s)==='codex'&&['working','thinking','approval'].includes(s.state)):[]);
+      ?tasks.sessions.filter(s=>sourceOf(s)==='codex'&&['working','thinking','approval','question'].includes(s.state)):[]);
     if((reminderView==='pending'&&!execution.pendingCount)||(reminderView==='reminders'&&!execution.reminderCount)||(reminderView==='completed'&&!tasks.unread)||(reminderView==='busy'&&!execution.count))reminderView=null;
     windows.broadcast(snapshot());
   }
@@ -657,25 +657,33 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
           }
           broadcast();return;
         }
+        const previous=activity.sessions.get(event.session_id);
         const accepted = activity.accept(event);
         if (!accepted) return;
         status.lastAcceptedAt=Date.now();
         if(['Stop','UserPromptSubmit'].includes(accepted.hook_event_name))saveReminders();
         if(clientRunning[source]===false) {broadcast();return;}
-        behavior.task(activity.snapshot());
+        const tasks=activity.snapshot();
+        behavior.task(tasks);
+        // 首次等待输入或新增异步问题时切回待处理，后续工具事件不打断手动切换。
+        if((accepted.state==='question'&&previous?.state!=='question')||
+          (accepted.unanswered||0)>(previous?.unanswered||0)) {
+          reminderView='pending';busyExpanded=false;completionExpanded=false;remindersExpanded=false;
+        }
         // completed 仅代表一轮回复结束，不代表任务整体成功或测试通过。
         if (accepted.state === 'completed') {
           nurture.workCompleted();
-          // 新完成记录把面板带到已完成；已在该分类时保留手动展开，超过阈值的新切换仍先折叠。
-          const staying=reminderView==='completed';
-          reminderView='completed';busyExpanded=false;pendingExpanded=false;remindersExpanded=false;
-          if(!staying)completionExpanded=false;
+          // 其他聊天的完成事件不盖住仍在等待的提问。
+          if(!tasks.sessions.some(s=>s.state==='question'||s.unanswered)) {
+            const staying=reminderView==='completed';
+            reminderView='completed';busyExpanded=false;pendingExpanded=false;remindersExpanded=false;
+            if(!staying)completionExpanded=false;
+          }
         }
         if (accepted.state==='completed' || accepted.hook_event_name==='PermissionRequest') {
-          const tasks=activity.snapshot();
-          const remaining=tasks.working+tasks.pending;
+          const remaining=tasks.sessions.filter(s=>s.pendingSince!=null||['working','thinking'].includes(s.state)).length;
           const text = accepted.state === 'completed'
-            ? `「${accepted.title}」本轮已结束 · ${remaining ? `还有 ${remaining} 个聊天在进行` : '当前没有其他活动聊天'}${tasks.pending ? `（${tasks.pending} 个在检查权限）` : ''}`
+            ? `「${accepted.title}」本轮已结束 · ${remaining ? `还有 ${remaining} 个聊天在进行` : '当前没有其他活动聊天'}${tasks.pending ? `（${tasks.pending} 个待处理）` : ''}`
             : `「${accepted.title}」有操作进入权限检查，可能需要你确认。`;
           if (hooks.settings.notifications && Notification.isSupported()) {
             const notice = new Notification({ title: `deepsleep · ${SOURCE_NAMES[source]} 提醒`, body: text, silent: !hooks.settings.sound });

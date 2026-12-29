@@ -170,7 +170,7 @@ function render(data) {
     }
   }
   $('state-label').textContent=(data.demo?'演示 · ':'')+(copy[current] || copy.idle)[0];
-  $('speech').hidden=floating&&current==='approval';
+  $('speech').hidden=floating&&(current==='approval'||current==='question'&&!data.demo);
   $('speech').classList.toggle('quiet',floating && Date.now()>speechUntil && !['approval','question','error'].includes(current));
   $('speech').classList.toggle('attention',['approval','question','error'].includes(current));
   $('pet-art').dataset.state=current;
@@ -194,7 +194,7 @@ function render(data) {
   // 桥已启动与收到事件是两回事；演示按钮不会增加 activity.count。
   status.classList.toggle('live',data.activity.count>0);
   status.textContent=!data.bridge?'提醒桥不可用':data.activity.count?'已收到事件':'等待首次事件';
-  $('connection-detail').textContent=data.bridgeError || (data.activity.count?`工作中 ${data.activity.working} 个 · 权限检查 ${data.activity.pending} 个`:'提醒桥已就绪，配置客户端 Hooks 后自动联动。');
+  $('connection-detail').textContent=data.bridgeError || (data.activity.count?`工作中 ${data.activity.working} 个 · 待处理 ${data.activity.pending} 个`:'提醒桥已就绪，配置客户端 Hooks 后自动联动。');
   const last=data.activity.last;
   $('task-line').textContent=last?`最近事件：${last.hook_event_name} · 会话 ${last.session_id.slice(0,8)} · ${new Date(last.time).toLocaleTimeString('zh-CN')}`:'尚未收到 Hooks 事件；下方按钮仅演示动画。';
 }

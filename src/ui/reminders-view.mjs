@@ -1,6 +1,12 @@
 // 只负责提醒展示和用户操作；已读、持久化和跳转结果均由主进程决定。
 const $ = id => document.getElementById(id);
 
+function questionLabel(item) {
+  if(item.state==='approval')return '';
+  if(item.state==='question')return '等待输入';
+  return item.unanswered?`等待回答（${item.unanswered}）`:'';
+}
+
 function hourglass() {
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
   svg.setAttribute('viewBox','0 0 16 16');svg.setAttribute('width','12');svg.setAttribute('height','12');svg.setAttribute('aria-hidden','true');
@@ -98,8 +104,11 @@ export function createReminderView({render,action,floating}) {
         return wrapper;
       }
       const isTask=Boolean(item.state);
+      const question=isTask&&!isBusy?questionLabel(item):'';
       button.classList.toggle('pending-row',item.state==='approval');
-      button.dataset.noticeId=isTask?item.session_id:item.id;button.textContent=item.title;button.title=button.textContent;
+      button.classList.toggle('question-row',Boolean(question));
+      button.dataset.noticeId=isTask?item.session_id:item.id;
+      button.textContent=question?`${question} · ${item.title}`:item.title;button.title=button.textContent;
       if(item.source==='claude') {
         button.setAttribute('aria-label',item.title);
         const icon=sourceIcon('claude');
@@ -117,10 +126,10 @@ export function createReminderView({render,action,floating}) {
     // 各分类分别按同一阈值合并；定时提醒不混入聊天的待处理或执行中。
     const tasks=data.activity;
     const unread=tasks.unread||0;
-    const summary=`${tasks.working} 个进行中 · ${tasks.pending} 个权限检查`;
+    const summary=`${tasks.working} 个进行中 · ${tasks.pending} 个待处理`;
     if(floating) {
       const busy=data.execution?.count??tasks.working;
-      const pending=data.execution?.pendingItems||(tasks.sessions||[]).filter(item=>item.state==='approval').sort((a,b)=>(a.approvalSince??a.time)-(b.approvalSince??b.time));
+      const pending=data.execution?.pendingItems||(tasks.sessions||[]).filter(item=>item.pendingSince!=null||item.state==='approval').sort((a,b)=>(a.pendingSince??a.approvalSince??a.time)-(b.pendingSince??b.approvalSince??b.time));
       const reminders=data.execution?.reminderItems||[];
       const view=data.reminderView||(data.busyExpanded?'busy':pending.length?'pending':unread?'completed':busy?'busy':reminders.length?'reminders':'completed');
       const isBusy=view==='busy';
@@ -178,7 +187,9 @@ export function createReminderView({render,action,floating}) {
       const text=document.createElement('div');text.className='chat-description';
       const title=document.createElement('strong');title.textContent=item.title;
       const detail=document.createElement('span');
-      detail.textContent=`${unread?'本轮已结束':states[item.state]||'已停止'} · ${new Date(item.time).toLocaleTimeString('zh-CN')} · ${item.session_id.slice(-8)}`;
+      const question=questionLabel(item);
+      const status=item.state==='question'?question:[states[item.state]||'已停止',question].filter(Boolean).join(' · ');
+      detail.textContent=`${unread?'本轮已结束':status} · ${new Date(item.time).toLocaleTimeString('zh-CN')} · ${item.session_id.slice(-8)}`;
       text.append(title,detail);element.append(text);
       const open=document.createElement('button');open.textContent='打开聊天';
       open.disabled=!/^(cursor:|claude:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.session_id);

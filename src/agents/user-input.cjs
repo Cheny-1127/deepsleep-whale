@@ -36,6 +36,14 @@ function asyncReply(questions,response) {
   // 异步问题必须按桌面的结构化回复协议回填，普通文本不能解除原问题的待选择状态。
   return '<send_user_message_question_reply>\n'+JSON.stringify(questions.map(question=>({questionItemId:question.id,question:question.question,answer:response.answers[question.id].answers.join('\n')})))+'\n</send_user_message_question_reply>';
 }
+function questionReplyIds(text) {
+  const match=String(text||'').trim().match(/^<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>$/);
+  if(!match)return [];
+  try {
+    const values=JSON.parse(match[1]);
+    return (Array.isArray(values)?values:[values]).map(value=>value?.questionItemId).filter(id=>typeof id==='string');
+  }catch{return [];}
+}
 function answeredQuestionIds(items) {
   const ids=new Set();
   for(const item of items) {
@@ -43,10 +51,8 @@ function answeredQuestionIds(items) {
     if(item?.type!=='userMessage'&&(item?.type!=='steeringUserMessage'||item.status!=='accepted'))continue;
     const input=item.type==='userMessage'?item.content:item.input;
     if(!Array.isArray(input)||input.length!==1||input[0]?.type!=='text')continue;
-    const match=String(input[0].text||'').trim().match(/^<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>$/);
-    if(!match)continue;
-    try{const values=JSON.parse(match[1]);for(const value of Array.isArray(values)?values:[values])if(typeof value?.questionItemId==='string')ids.add(value.questionItemId);}catch{}
+    for(const id of questionReplyIds(input[0].text))ids.add(id);
   }
   return ids;
 }
-module.exports={normalizeQuestions,normalizeAnswer,asyncQuestions,asyncReply,answeredQuestionIds};
+module.exports={normalizeQuestions,normalizeAnswer,asyncQuestions,asyncReply,answeredQuestionIds,questionReplyIds};

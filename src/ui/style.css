@@ -122,6 +122,8 @@ button,input{-webkit-app-region:no-drag}.studio{display:flex;background:var(--ui
 .completion-counts #pending-alert:hover,.completion-counts #pending-alert:focus-visible{color:#8c1720;background:#ffc4bf;outline:none}
 .completion-row.pending-row,.busy-expanded .completion-row.pending-row{color:var(--ui-danger);background:#ffe7e2;font-weight:600}
 .completion-row.pending-row:hover,.completion-row.pending-row:focus-visible{background:#ffc4bf;color:#8c1720}
+.completion-row.question-row{color:#315d91;background:#e2efff;font-weight:600}
+.completion-row.question-row:hover,.completion-row.question-row:focus-visible{background:#c6d9fa;color:#24487d}
 
 .completion-counts button{padding:4px 5px}
 .completion-counts .completion-alert.selected-category{background:#dce7fc}

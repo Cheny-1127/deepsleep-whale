@@ -69,3 +69,20 @@ test('Cursor sender delivers only normalized metadata through the real socket',a
  assert.deepEqual(result,{code:0,stdout:'{}\n',stderr:''});
  assert.deepEqual(events,[{source:'cursor',raw_event:'stop',hook_event_name:'Stop',session_id:'cursor:chat-a',turn_id:'round-a'}]);
 });
+
+test('Codex async hooks forward only accepted question counts and validated reply identifiers',async t=>{
+ const dir=fs.mkdtempSync('/tmp/whale-questions-'),events=[];
+ const bridge=await startBridge(dir,event=>events.push(event));
+ t.after(async()=>{await bridge.close();fs.rmSync(dir,{recursive:true});});
+ const base={session_id:'chat',turn_id:'turn'};
+ const post={...base,hook_event_name:'PostToolUse',tool_name:'request_user_input_async',tool_use_id:'q'};
+ const reply={...base,hook_event_name:'UserPromptSubmit'};
+ const questionItemId=JSON.stringify(['request_user_input_async','q',1]);
+ const submit=async input=>assert.deepEqual(await runHook(dir,JSON.stringify(input)),{code:0,stdout:'{}\n',stderr:''});
+ const tool_input={questions:[{title:'secret',options:['secret']},{title:'secret'}]};
+ await submit({...post,tool_input,tool_response:'{"accepted":true}'});
+ await submit({...post,tool_input,tool_response:{accepted:false}});
+ await submit({...reply,prompt:'<send_user_message_question_reply>'+JSON.stringify([{questionItemId,question:'secret',answer:'secret'},{questionItemId:'secret'}])+'</send_user_message_question_reply>'});
+ await submit({...reply,prompt:'ordinary text'});
+ assert.deepEqual(events,[{...post,question_count:2},post,{...reply,answer_ids:[questionItemId]},reply]);
+});

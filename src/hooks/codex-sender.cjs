@@ -4,6 +4,7 @@
 const net = require('node:net');
 const { sanitizeEvent } = require('../domain/activity.cjs');
 const { socketPath } = require('./bridge.cjs');
+const { questionReplyIds } = require('../agents/user-input.cjs');
 let body = '';
 let finished = false;
 let socket;
@@ -20,7 +21,15 @@ process.stdin.on('data', chunk => { body += chunk; if (Buffer.byteLength(body) >
 process.stdin.on('error', done);
 process.stdin.on('end', () => {
   try {
-    const event = sanitizeEvent(JSON.parse(body));
+    const input=JSON.parse(body);
+    // 只在发送端解析正文。异步工具返回成功代表问题已发出，回答会另行提交。
+    if(input.hook_event_name==='UserPromptSubmit')input.answer_ids=questionReplyIds(input.prompt);
+    if(input.hook_event_name==='PostToolUse'&&input.tool_name==='request_user_input_async') {
+      let result=input.tool_response;
+      if(typeof result==='string')try{result=JSON.parse(result);}catch{result=null;}
+      input.question_count=result?.accepted===true&&Array.isArray(input.tool_input?.questions)?input.tool_input.questions.length:0;
+    }
+    const event = sanitizeEvent(input);
     if (!event) return done();
     socket = net.createConnection(socketPath());
     socket.on('connect', () => socket.write(JSON.stringify(event) + '\n'));

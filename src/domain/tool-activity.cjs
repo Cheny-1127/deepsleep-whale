@@ -3,8 +3,23 @@
 class ToolActivity {
   constructor(turnId) {
     this.turnId=turnId;this.ended=false;this.active=new Map();this.pending=new Map();this.finished=new Set();this.finishedNames=new Set();this.runtimeRequests=[];
+    this.unanswered=new Set();
   }
-  state() { return this.pending.size ? 'approval' : this.active.size ? 'working' : 'thinking'; }
+  state() {
+    if(this.pending.size)return 'approval';
+    for(const call of this.active.values())if(call.blocking)return 'question';
+    return this.active.size?'working':'thinking';
+  }
+  hasQuestions() {
+    return this.unanswered.size>0||[...this.active.values()].some(call=>call.blocking||call.asyncAnswers);
+  }
+  answer(ids) {
+    for(const id of ids) {
+      this.unanswered.delete(id);
+      // 用户可能在工具返回 Hook 到达之前就答题。
+      this.active.get(JSON.parse(id)[1])?.asyncAnswers?.add(id);
+    }
+  }
   update(event) {
     const {hook_event_name:type,tool_use_id:id,tool_name:name}=event;
     const key=id || `legacy:${name||'unknown'}`;
@@ -12,7 +27,10 @@ class ToolActivity {
       if(id&&this.finished.has(id))return null;
       // 兼容旧发送端没有任何工具标识的顺序事件。
       if(!id&&!name) {this.pending.clear();this.active.clear();}
-      this.active.set(key,{name});
+      const call={name};
+      if(!event.source&&id&&name==='request_user_input')call.blocking=true;
+      if(!event.source&&id&&name==='request_user_input_async')call.asyncAnswers=this.active.get(key)?.asyncAnswers||new Set();
+      this.active.set(key,call);
     } else if(type==='PermissionRequest') {
       if(id&&this.finished.has(id))return null;
       if(id&&!this.active.has(id))this.active.set(id,{name});
@@ -28,6 +46,13 @@ class ToolActivity {
       if(!returned) {
         const candidates=[...this.active].filter(([,call])=>!name||call.name===name);
         if(candidates.length===1)returned=candidates[0][0];
+      }
+      if(event.question_count) {
+        const answered=this.active.get(id)?.asyncAnswers;
+        for(let i=0;i<event.question_count;i++) {
+          const question=JSON.stringify([name,id,i]);
+          if(!answered?.has(question))this.unanswered.add(question);
+        }
       }
       if(returned)this.active.delete(returned);
       for(const [pendingId,request] of this.pending) {
@@ -63,6 +88,6 @@ class ToolActivity {
     if(changed&&!active&&!this.pending.size)this.active.clear();
     return changed;
   }
-  finish() { this.ended=true;this.runtimeRequests=[];this.active.clear();this.pending.clear(); }
+  finish() { this.ended=true;this.runtimeRequests=[];this.active.clear();this.pending.clear();this.unanswered.clear(); }
 }
 module.exports={ToolActivity};
