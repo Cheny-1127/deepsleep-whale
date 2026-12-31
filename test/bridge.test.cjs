@@ -70,7 +70,7 @@ test('Cursor sender delivers only normalized metadata through the real socket',a
  assert.deepEqual(events,[{source:'cursor',raw_event:'stop',hook_event_name:'Stop',session_id:'cursor:chat-a',turn_id:'round-a'}]);
 });
 
-test('Codex async hooks forward only accepted question counts and validated reply identifiers',async t=>{
+test('Codex question hooks forward bounded previews, exclude secrets, answers and failed requests',async t=>{
  const dir=fs.mkdtempSync('/tmp/whale-questions-'),events=[];
  const bridge=await startBridge(dir,event=>events.push(event));
  t.after(async()=>{await bridge.close();fs.rmSync(dir,{recursive:true});});
@@ -79,10 +79,14 @@ test('Codex async hooks forward only accepted question counts and validated repl
  const reply={...base,hook_event_name:'UserPromptSubmit'};
  const questionItemId=JSON.stringify(['request_user_input_async','q',1]);
  const submit=async input=>assert.deepEqual(await runHook(dir,JSON.stringify(input)),{code:0,stdout:'{}\n',stderr:''});
- const tool_input={questions:[{title:'secret',options:['secret']},{title:'secret'}]};
+ const tool_input={questions:[{title:'选择环境',options:['开发','测试']},{title:'secret',is_secret:true}]};
+ const pre={...base,hook_event_name:'PreToolUse',tool_name:'request_user_input',tool_use_id:'b'};
+ const long='长'.repeat(1500);
+ await submit({...pre,tool_input:{questions:[{question:long,options:[{label:'确认',description:'secret'}]},{isSecret:true,question:'secret'}]}});
  await submit({...post,tool_input,tool_response:'{"accepted":true}'});
  await submit({...post,tool_input,tool_response:{accepted:false}});
  await submit({...reply,prompt:'<send_user_message_question_reply>'+JSON.stringify([{questionItemId,question:'secret',answer:'secret'},{questionItemId:'secret'}])+'</send_user_message_question_reply>'});
  await submit({...reply,prompt:'ordinary text'});
- assert.deepEqual(events,[{...post,question_count:2},post,{...reply,answer_ids:[questionItemId]},reply]);
+ assert.deepEqual(events,[{...pre,questions:[{question:long,options:['确认']},null]},
+   {...post,question_count:2,questions:[{question:'选择环境',options:['开发','测试']},null]},post,{...reply,answer_ids:[questionItemId]},reply]);
 });

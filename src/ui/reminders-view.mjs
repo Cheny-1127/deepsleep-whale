@@ -7,6 +7,65 @@ function questionLabel(item) {
   return item.unanswered?`等待回答（${item.unanswered}）`:'';
 }
 
+// 预览随鼠标进入才读取，移出、收起或问题变化时同时丢弃 DOM 和尚未返回的请求。
+function createQuestionPreview(shell) {
+  const card=document.createElement('section');
+  card.className='question-preview';card.hidden=true;card.setAttribute('aria-label','问题预览');
+  shell.append(card);
+  let showTimer,hideTimer,owner;
+  function close() {
+    clearTimeout(showTimer);clearTimeout(hideTimer);
+    owner?.button.setAttribute('aria-expanded','false');
+    owner=null;card.hidden=true;card.replaceChildren();
+  }
+  function leave() {clearTimeout(showTimer);clearTimeout(hideTimer);hideTimer=setTimeout(close,180);}
+  async function show(button,item) {
+    const request={button};owner=request;
+    const questions=await window.whale.questionPreview(item.session_id,item.turn_id).catch(()=>[]);
+    if(owner!==request)return;
+    if(!button.isConnected||!questions.length){close();return;}
+    const chat=document.createElement('header');chat.textContent=item.title;
+    const body=document.createElement('div');body.className='question-body';body.tabIndex=0;
+    questions.forEach((q,i)=>{
+      const title=document.createElement('strong');
+      title.textContent=(questions.length>1?`${i+1}. `:'')+(q?.question||'请打开原对话查看此问题');
+      body.append(title);
+      if(!q?.options.length)return;
+      const list=document.createElement('ol');
+      for(const option of q.options) {
+        const row=document.createElement('li');row.textContent=option;list.append(row);
+      }
+      body.append(list);
+    });
+    const footer=document.createElement('footer');
+    const open=document.createElement('button');open.textContent='打开对话 ↗';
+    open.addEventListener('click',()=>button.click());
+    footer.append(item.state==='question'?'等待你输入':'等待你回答，任务仍在执行',open);
+    card.dataset.tone=button.dataset.tone;
+    button.setAttribute('aria-expanded','true');
+    card.replaceChildren(chat,body,footer);card.hidden=false;
+  }
+  function bind(button,item) {
+    function enter() {
+      clearTimeout(hideTimer);clearTimeout(showTimer);
+      if(owner?.button===button)return;
+      showTimer=setTimeout(()=>{close();void show(button,item);},220);
+    }
+    button.setAttribute('aria-expanded','false');
+    button.addEventListener('pointerenter',enter);
+    button.addEventListener('focus',enter);
+    button.addEventListener('pointerleave',leave);
+    button.addEventListener('blur',leave);
+    button.addEventListener('click',close);
+  }
+  function keep(){clearTimeout(showTimer);clearTimeout(hideTimer);}
+  card.addEventListener('pointerenter',keep);card.addEventListener('pointerleave',leave);
+  card.addEventListener('focusin',keep);card.addEventListener('focusout',leave);
+  window.addEventListener('blur',close);
+  document.addEventListener('visibilitychange',close);
+  return {bind,close};
+}
+
 function hourglass() {
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
   svg.setAttribute('viewBox','0 0 16 16');svg.setAttribute('width','12');svg.setAttribute('height','12');svg.setAttribute('aria-hidden','true');
@@ -26,6 +85,7 @@ function reminderClock(text,ends) {
   clock.append(label);return clock;
 }
 export function createReminderView({render,action,floating}) {
+  const preview=floating?createQuestionPreview($('completion-shell')):null;
   let lastData;
   let reminderKey='';
   const runningReminders=new Set();
@@ -68,8 +128,11 @@ export function createReminderView({render,action,floating}) {
     finally{button.disabled=false;}
   }
   function renderCompletionRows(notices,isBusy=false) {
-    const key=JSON.stringify([isBusy,notices,[...runningReminders],[...resolvingConflicts]]);
+    // 同一异步问题后台仍有工具事件，避免每个事件都重建行、打断阅读。
+    const rowsKey=notices.map(item=>questionLabel(item)?[item.session_id,item.turn_id,item.title,item.state==='question',item.unanswered,item.questionRevision]:item);
+    const key=JSON.stringify([isBusy,rowsKey,[...runningReminders],[...resolvingConflicts]]);
     if(key===reminderKey)return;
+    preview.close();
     reminderKey=key;
     $('completion-error').hidden=true;
     const rows=$('completion-rows');
@@ -109,7 +172,25 @@ export function createReminderView({render,action,floating}) {
       button.classList.toggle('question-row',Boolean(question));
       button.dataset.noticeId=isTask?item.session_id:item.id;
       button.textContent=question?`${question} · ${item.title}`:item.title;button.title=button.textContent;
-      if(item.source==='claude') {
+      if(question) {
+        const blocking=item.state==='question';
+        button.dataset.tone=blocking?'input':'async';
+        button.removeAttribute('title');
+        button.setAttribute('aria-label',`${question} · ${item.title}${blocking?'':'，任务仍在执行'}`);
+        const name=document.createElement('span');name.className='question-name';name.textContent=item.title;
+        button.replaceChildren(name);
+        if(notices.length>1) {
+          const status=document.createElement('span');status.textContent=blocking?'等待输入':'待回答';button.prepend(status);
+        }
+        if(!blocking) {
+          if(item.unanswered>1)button.append(`${item.unanswered} 题`);
+          const bolt=document.createElementNS('http://www.w3.org/2000/svg','svg');
+          bolt.setAttribute('viewBox','0 0 16 16');bolt.setAttribute('aria-hidden','true');
+          bolt.innerHTML='<path fill="currentColor" d="M9.4 1 2.8 9h4.1l-.5 6 6.8-8H9z"/>';
+          button.append(bolt);
+        }
+        preview.bind(button,item);
+      } else if(item.source==='claude') {
         button.setAttribute('aria-label',item.title);
         const icon=sourceIcon('claude');
         // 图标缺失时退回文字前缀，不留下无法辨认来源的行。
@@ -141,10 +222,14 @@ export function createReminderView({render,action,floating}) {
       document.body.classList.toggle('busy-expanded',isBusy);
       document.body.classList.toggle('completions-expanded',expanded);
       const singleCategory=[pending.length,reminders.length,unread,busy].filter(Boolean).length===1;
+      const tone=pending.some(s=>s.state==='approval')?'approval':pending.some(s=>s.state==='question')?'input':'async';
+      const label=pending.every(s=>s.state==='question')?'等待输入':tone==='async'?'待回答':'待处理';
+      $('completion-shell').dataset.tone=tone;
+      if(!expanded)preview.close();
       $('completion-shell').classList.toggle('single-category',singleCategory);
       $('completion-shell').hidden=!unread&&!pending.length&&!busy&&!reminders.length;
       $('pending-alert').hidden=!pending.length;
-      $('pending-alert').textContent=`待处理：${pending.length}`;
+      $('pending-alert').textContent=`${label}：${pending.length}`;
       $('pending-alert').title=`查看待处理任务，按收到顺序排列${pending.length>(data.shortcuts?.reminderCollapseThreshold??3)?`，点击${expanded&&view==='pending'?'收起':'展开'}`:''}`;
       $('pending-alert').setAttribute('aria-controls','completion-bubble');
       $('planner-reminder-alert').hidden=!reminders.length;
@@ -166,7 +251,7 @@ export function createReminderView({render,action,floating}) {
       $('completion-alert').dataset.action='open-completion';
       $('pending-alert').setAttribute('aria-expanded',String(expanded&&view==='pending'));
       for(const [id,category] of [['pending-alert','pending'],['completion-alert','completed'],['busy-alert','busy'],['planner-reminder-alert','reminders']])$(id).classList.toggle('selected-category',view===category&&expanded);
-      const rows=view==='pending'?pending:view==='reminders'?reminders:isBusy?data.execution?.items||(tasks.sessions||[]).filter(item=>['thinking','working'].includes(item.state)):tasks.notices||[];
+      const rows=view==='pending'?pending:view==='reminders'?reminders:isBusy?data.execution?.items||(tasks.sessions||[]).filter(item=>!item.unanswered&&['thinking','working'].includes(item.state)):tasks.notices||[];
       renderCompletionRows(rows,isBusy);
       for(const clock of $('completion-rows').querySelectorAll('[data-ends]')) {
         const seconds=Math.max(0,Math.ceil((Number(clock.dataset.ends)-Date.now())/1000));
@@ -213,7 +298,8 @@ export function createReminderView({render,action,floating}) {
     document.addEventListener('keydown',event=>{
       // 按实际展示状态响应键盘，自动展开的三条以内列表也支持方向键选择。
       if(!document.body.classList.contains('completions-expanded'))return;
-      if(event.key==='Escape') { action('close-completions');return; }
+      if(event.key==='Escape') { preview.close();action('close-completions');return; }
+      if(event.target.closest('.question-preview'))return;
       if(!['ArrowDown','ArrowUp'].includes(event.key))return;
       const buttons=[...$('completion-rows').querySelectorAll('button')];
       if(!buttons.length)return;

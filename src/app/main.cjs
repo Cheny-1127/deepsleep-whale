@@ -153,7 +153,7 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
       return {kind:'report-conflict',id:item.id,foreign:item.foreign,title:item.kind==='daily'?`${item.key.slice(5)} 日报`:end?`${start.slice(5)}～${end.slice(5)} ${name}`:`${start.slice(5)} 起${name}`};
     });
     const reminderItems=[...(modules.enabled('planner')?planner?.summary().active||[]:[]).map(item=>({...item,kind:'reminder'})),...reportConflicts];
-    const items=tasks.sessions.filter(item=>['thinking','working'].includes(item.state));
+    const items=tasks.sessions.filter(item=>!item.unanswered&&['thinking','working'].includes(item.state));
     const pendingItems=tasks.sessions.filter(item=>item.pendingSince!=null)
       .sort((a,b)=>a.pendingSince-b.pendingSince);
     return {items,count:items.length,pendingItems,pendingCount:pendingItems.length,reminderItems,reminderCount:reminderItems.length};
@@ -339,6 +339,11 @@ if (!app.requestSingleInstanceLock()) { app.quit(); } else {
       try{applyModule(value.id,value.enabled);}catch(error){modules.update(value.id,previous);applyModule(value.id,previous);throw error;}
       broadcast();return {value:snapshot()};
     }catch(error){return {error:error.message||'模块开关保存失败，请重试。'};}
+  });
+  // 仅允许桌宠主框架按需获取当前等待的问题，不随定时快照广播正文。
+  ipcMain.handle('question-preview',(event,sessionId,turnId)=>{
+    if(!windows.isPet(event.sender)||event.senderFrame!==event.sender.mainFrame)return [];
+    return activity.questionPreview(sessionId,turnId);
   });
   ipcMain.handle('open-chat',async(event,value)=>{
     // 仅允许小屋和桌宠的主页面跳转；返回可展示的错误，打开失败不消耗提醒。

@@ -197,7 +197,8 @@ test('async questions count once per chat while working, and only matching repli
  a.accept(event('UserPromptSubmit'));
  a.accept(answer('b',8));a.accept(answer('a',1,1));a.accept(answer('a',1));
  assert.equal(a.snapshot().last.unanswered,2);
- assert.equal(a.snapshot().pending,1);assert.equal(a.snapshot().working,1);
+ assert.equal(a.snapshot().pending,1);assert.equal(a.snapshot().working,0);
+ assert.equal(a.snapshot().last.state,'working','the asynchronous task still runs in the background');
  assert.equal(a.snapshot().state,'question');
  a.accept(tool('PermissionRequest','parallel'));a.accept(answer('a',0));
  assert.equal(a.snapshot().state,'approval');assert.equal(a.snapshot().last.unanswered,1);
@@ -218,4 +219,19 @@ test('early async answers, ended rounds and late answers cannot recreate pending
  const a=new Activity();a.accept(asyncQuestion('a',2));a.accept(event('UserPromptSubmit','chat-1','new'));
  assert.equal(a.snapshot().pending,0);assert.equal(a.accept(answer('a',0)),null);
  assert.equal(a.snapshot().last.turn_id,'new');
+});
+test('only current unanswered previews are readable, never broadcast or saved',()=>{
+ const a=new Activity(),preview=()=>a.questionPreview('chat-1','turn-1');
+ const questions=[{question:'private-one',options:['private-option']},{question:'private-two',options:[]}];
+ a.accept({...asyncQuestion('a',2),questions});
+ assert.deepEqual(preview(),questions);
+ assert.deepEqual(a.questionPreview('chat-1','old'),[]);
+ assert.doesNotMatch(JSON.stringify([a.snapshot(),a.exportState()]),/private-/);
+ a.accept(answer('a',0));assert.deepEqual(preview(),questions.slice(1));
+ a.accept({...tool('PreToolUse','block','request_user_input'),questions:[questions[0]]});
+ assert.deepEqual(preview(),questions.slice(0,1));
+ a.accept(tool('PostToolUse','block','request_user_input'));assert.deepEqual(preview(),questions.slice(1));
+ a.accept(event('Stop'));assert.deepEqual(preview(),[]);
+ assert.doesNotMatch(JSON.stringify([a.snapshot(),a.exportState()]),/private-/);
+ assert.deepEqual(new Activity({saved:a.exportState()}).questionPreview('chat-1','turn-1'),[]);
 });

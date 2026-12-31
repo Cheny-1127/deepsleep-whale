@@ -3,7 +3,7 @@
 class ToolActivity {
   constructor(turnId) {
     this.turnId=turnId;this.ended=false;this.active=new Map();this.pending=new Map();this.finished=new Set();this.finishedNames=new Set();this.runtimeRequests=[];
-    this.unanswered=new Set();
+    this.unanswered=new Map();
   }
   state() {
     if(this.pending.size)return 'approval';
@@ -12,6 +12,11 @@ class ToolActivity {
   }
   hasQuestions() {
     return this.unanswered.size>0||[...this.active.values()].some(call=>call.blocking||call.asyncAnswers);
+  }
+  questionPreview() {
+    const blocking=[];
+    for(const call of this.active.values())if(call.blocking)blocking.push(...(call.questions||[null]));
+    return blocking.length?blocking:[...this.unanswered.values()];
   }
   answer(ids) {
     for(const id of ids) {
@@ -28,7 +33,7 @@ class ToolActivity {
       // 兼容旧发送端没有任何工具标识的顺序事件。
       if(!id&&!name) {this.pending.clear();this.active.clear();}
       const call={name};
-      if(!event.source&&id&&name==='request_user_input')call.blocking=true;
+      if(!event.source&&id&&name==='request_user_input') {call.blocking=true;call.questions=event.questions;}
       if(!event.source&&id&&name==='request_user_input_async')call.asyncAnswers=this.active.get(key)?.asyncAnswers||new Set();
       this.active.set(key,call);
     } else if(type==='PermissionRequest') {
@@ -51,7 +56,7 @@ class ToolActivity {
         const answered=this.active.get(id)?.asyncAnswers;
         for(let i=0;i<event.question_count;i++) {
           const question=JSON.stringify([name,id,i]);
-          if(!answered?.has(question))this.unanswered.add(question);
+          if(!answered?.has(question))this.unanswered.set(question,event.questions?.[i]??null);
         }
       }
       if(returned)this.active.delete(returned);

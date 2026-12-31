@@ -7,7 +7,28 @@ const { SOURCES, sourceOf, sourceOfSession, rawEventAllowed } = require('../shar
 const fallbackTitle = id => `聊天 ${id.slice(-8)}`;
 const cleanTitle = title => typeof title === 'string' ? title.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,160) : '';
 
-// 事件桥只传状态元数据，不保留提示词、工具输入或聊天正文。
+// 保留原始题号，避免答复匹配错位。敏感题不预览，只保留占位。
+function questionPreviews(questions) {
+  if(!Array.isArray(questions)||!questions.length||questions.length>10)return;
+  const text=(value,limit)=>{
+    if(typeof value!=='string')return '';
+    const clean=value.replace(/[\u0000-\u001f\u007f]/g,' ').trim();
+    return clean.length>limit?clean.slice(0,limit-1)+'…':clean;
+  };
+  let remaining=60*1024;
+  return questions.map(q=>{
+    if(!q||q.isSecret||q.is_secret)return null;
+    const question=text(q.question??q.title,2000);
+    if(!question)return null;
+    const options=Array.isArray(q.options)?q.options.slice(0,20).map(option=>text(typeof option==='string'?option:option?.label,500)).filter(Boolean):[];
+    const preview={question,options};
+    const size=Buffer.byteLength(JSON.stringify(preview));
+    if(size>remaining)return null;
+    remaining-=size;
+    return preview;
+  });
+}
+// 只有正式提问的开始或发出事件可以携带预览，不传提示词、工具原文或回答。
 function sanitizeEvent(input) {
   if (!input || !EVENTS.has(input.hook_event_name)) return null;
   const id = value => typeof value === 'string' && /^[a-zA-Z0-9_.:-]{1,160}$/.test(value) ? value : null;
@@ -30,6 +51,10 @@ function sanitizeEvent(input) {
   }
   if(source==='codex'&&event.hook_event_name==='PostToolUse'&&event.tool_name==='request_user_input_async'&&event.tool_use_id&&
     Number.isInteger(input.question_count)&&input.question_count>0&&input.question_count<=10)event.question_count=input.question_count;
+  if(source==='codex'&&event.tool_use_id&&(event.question_count||event.hook_event_name==='PreToolUse'&&event.tool_name==='request_user_input')) {
+    const questions=questionPreviews(input.questions);
+    if(questions&&(!event.question_count||questions.length===event.question_count))event.questions=questions;
+  }
   if(source==='codex'&&event.hook_event_name==='UserPromptSubmit'&&Array.isArray(input.answer_ids)) {
     const ids=new Set();
     for(const raw of input.answer_ids) {
@@ -151,6 +176,11 @@ class Activity {
   resetCodexApprovalObservations() {
     for(const [id,tools] of this.tools)if(sourceOfSession(id)==='codex')tools.resetRuntime();
   }
+  questionPreview(sessionId,turnId) {
+    const session=this.sessions.get(sessionId);
+    if(!session||session.turn_id!==turnId||session.state==='approval'||session.pendingSince==null)return [];
+    return this.tools.get(sessionId)?.questionPreview()||[];
+  }
   syncCodexApproval({sessionId,turnId,waiting,active,requests}) {
     const session=this.sessions.get(sessionId),tools=this.tools.get(sessionId);
     // 内部客户端状态只校准已有同轮任务，不创建任务、完成提醒、统计或成长。
@@ -212,9 +242,14 @@ class Activity {
     }
     delete event.answer_ids;
     delete event.question_count;
+    // 预览仅由当前轮次持有，不进入 last、会话广播、完成记录和持久化数据。
+    delete event.questions;
     this.last = { ...event, title:cleanTitle(chat.title)||this.sessions.get(event.session_id)?.title||fallbackTitle(event.session_id), state, time:this.clock() };
     if(state==='approval')this.last.approvalSince=previous?.state==='approval'?(previous.approvalSince??previous.time):this.last.time;
     if(tools.unanswered.size)this.last.unanswered=tools.unanswered.size;
+    if(state==='question'||this.last.unanswered) {
+      this.last.questionRevision=event.tool_name==='request_user_input'||!previous?.questionRevision?this.count+1:previous.questionRevision;
+    }
     if(state==='approval'||state==='question'||this.last.unanswered) {
       this.last.pendingSince=previous?.turn_id===event.turn_id?(previous.pendingSince??this.last.time):this.last.time;
     }
@@ -238,14 +273,14 @@ class Activity {
   }
   snapshot() {
     // 客户端退出只过滤展示快照；重开后恢复完成记录，执行中状态等待新的 Hook。
-    // 异步问题可以和执行中并存，待处理按会话计数。权限检查优先于提问。
+    // 异步等待的聊天仍保留真实执行状态，但只计入待处理。
     // 某个聊天回复结束，不能盖过另一个聊天尚未处理的批准请求。
     const sessions = [...this.sessions.values()].filter(item=>this.sourceRunning[sourceOf(item)]!==false);
     const notices=this.notices.filter(item=>this.sourceRunning[sourceOf(item)]!==false);
     const last=this.last&&this.sourceRunning[sourceOf(this.last)]!==false?this.last:null;
     const pending = sessions.filter(s => s.pendingSince!=null).length;
-    const working = sessions.filter(s => ['working','thinking'].includes(s.state)).length;
-    const active = sessions.filter(s => ['working','thinking'].includes(s.state)).at(-1);
+    const busy = sessions.filter(s => !s.unanswered&&['working','thinking'].includes(s.state));
+    const working=busy.length,active=busy.at(-1);
     return { state: sessions.some(s=>s.state==='approval')?'approval':pending?'question':active?.state || last?.state || 'idle', pending, working, count: this.count, last,
       sessions:sessions.reverse(),notices,unread:notices.length };
   }

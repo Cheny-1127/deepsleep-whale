@@ -67,26 +67,50 @@ async function hook(name,id,extra={}){const before=(await snapshot()).activity.c
  await panel.evaluate(()=>window.whale.action('hook-event',{source:'codex',event:'PermissionRequest',enabled:false}));
  await wait(async()=>watched.size===0);
  assert.equal((await snapshot()).activity.working,2,'关闭单项接收只停止状态订阅');
- // 提问不依赖审批观察器。异步问题在两个分类中指向同一聊天，切换时状态文案不串行。
+ // 即使没有审批观察器也能预览两种问题。未答的异步聊天只出现一次。
  const blocking={tool_use_id:'ask',tool_name:'request_user_input'};
- await hook('PreToolUse',ids[0],blocking);
- await hook('PostToolUse',ids[1],{tool_use_id:'ask2',tool_name:'request_user_input_async',question_count:2});
- await wait(async()=>await pet.locator('.question-row').count()===2);
- assert.deepEqual(await pet.locator('.question-row').allTextContents(),['等待输入 · 授权测试 0','等待回答（2） · 授权测试 1']);
+ const questions=[{question:'需要保留哪种接入方式？',options:['保留现有客户端','使用项目内的命令行工具','稍后决定']},
+   {question:'是否继续？',options:['选项 <b>只作文字</b>','长选项'.repeat(40)]}];
+ await hook('PreToolUse',ids[0],{...blocking,questions:questions.slice(0,1)});
+ await hook('PostToolUse',ids[1],{tool_use_id:'ask2',tool_name:'request_user_input_async',question_count:2,questions});
+ const rows=pet.locator('.question-row'),card=pet.locator('.question-preview');
+ await wait(async()=>await rows.count()===2);
+ assert.deepEqual(await rows.locator('.question-name').allTextContents(),['授权测试 0','授权测试 1']);
+ assert.notEqual(await rows.first().evaluate(b=>getComputedStyle(b).color),await rows.last().evaluate(b=>getComputedStyle(b).color));
  assert.equal((await snapshot()).state,'question');
- assert.equal((await snapshot()).execution.count,1);
- await pet.locator('.question-row').last().click();
+ assert.equal((await snapshot()).execution.count,0);
+ assert.equal(await pet.locator('#busy-alert').isHidden(),true);
+ assert.deepEqual(await panel.evaluate(id=>window.whale.questionPreview(id,'round'),ids[1]),[]);
+ assert.ok(!JSON.stringify(await snapshot()).includes(questions[0].question));
+ await rows.first().hover();await wait(async()=>await rows.first().getAttribute('aria-expanded')==='true');
+ assert.equal(await card.locator('header').textContent(),'授权测试 0');
+ assert.deepEqual(await card.locator('li').allTextContents(),questions[0].options);
+ await pet.mouse.move(1,1);await card.waitFor({state:'hidden',timeout:3000});
+ assert.equal(await card.textContent(),'');
+ await rows.last().hover();await wait(async()=>await rows.last().getAttribute('aria-expanded')==='true');
+ assert.equal(await card.locator('header').textContent(),'授权测试 1');
+ assert.equal(await card.locator('strong').count(),2);
+ assert.equal(await card.locator('b').count(),0);
+ assert.ok(await card.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight&&el.querySelector('.question-body').scrollWidth<=el.clientWidth));
+ await card.getByRole('button',{name:'打开对话',exact:false}).click();
  assert.equal((await app.evaluate(()=>global.openedChatURLs)).at(-1),`codex://threads/${ids[1]}`);
- await pet.locator('#busy-alert').click();
- await wait(async()=>await pet.locator('.completion-row').count()===1);
- assert.equal(await pet.locator('.completion-row').textContent(),'授权测试 1');
- await pet.locator('#pending-alert').click();
  await hook('PostToolUse',ids[0],blocking);
  const reply=i=>hook('UserPromptSubmit',ids[1],{answer_ids:[JSON.stringify(['request_user_input_async','ask2',i])]});
  await reply(1);
- await wait(async()=>await pet.locator('.question-row').count()===1&&await pet.locator('.question-row').textContent()==='等待回答（1） · 授权测试 1');
+ await wait(async()=>await rows.count()===1&&await pet.locator('#pending-alert').textContent()==='待回答：1');
+ assert.equal(await rows.locator('svg').count(),1);
+ assert.deepEqual((await snapshot()).execution.items.map(item=>item.session_id),[ids[0]]);
+ await rows.hover();await card.waitFor({state:'visible',timeout:3000});
+ assert.deepEqual(await card.locator('strong').allTextContents(),[questions[0].question]);
+ assert.match(await card.textContent(),/仍在执行/);
+ assert.ok(!fs.readFileSync(path.join(dir,'reminders.json'),'utf8').includes(questions[0].question));
+ for(const file of fs.readdirSync(dir,{recursive:true}).filter(f=>/\.(log|json|jsonl)$/.test(f))) {
+   const contents=fs.readFileSync(path.join(dir,file),'utf8');
+   assert.ok(!contents.includes(questions[0].question)&&!contents.includes(questions[0].options[0]),'问题与选项不得写入 '+file);
+ }
  await reply(0);
  await wait(async()=>await pet.locator('#pending-alert').isHidden());
+ assert.equal(await card.textContent(),'');
  assert.equal((await snapshot()).activity.working,2);
  assert.equal((await snapshot()).activity.unread,0);
  // 完成通知打开失败保留未读，成功后才标为已读。

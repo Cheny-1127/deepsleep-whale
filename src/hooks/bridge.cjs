@@ -27,19 +27,22 @@ async function startBridge(dir, onEvent, onMessage = () => false) {
     client.on('close', () => clients.delete(client));
     client.setTimeout(1000, () => client.destroy());
     let body = '';
+    client.setEncoding('utf8');
     // 一条连接只接收一行 JSON；限制大小和等待时间，避免残缺输入占住连接。
     client.on('data', chunk => {
-      body += chunk.toString();
-      if (Buffer.byteLength(body) > 4096) { client.destroy(); return; }
+      body += chunk;
+      const size=Buffer.byteLength(body);
+      if (size > 64*1024) { client.destroy(); return; }
       if (!body.includes('\n')) return;
       try {
         const packet = JSON.parse(body.split('\n')[0]);
+        if(size>4096&&!Array.isArray(packet?.questions)){client.destroy();return;}
         if(packet?.type==='cursor-chat-result') {
           client.end(JSON.stringify({accepted:Boolean(onMessage(packet))})+'\n');
           client.removeAllListeners('data');return;
         }
         const event = sanitizeEvent(packet);
-        if (!event) { client.end('{"accepted":false}\n'); return; }
+        if (!event||size>4096&&!event.questions) { client.end('{"accepted":false}\n'); return; }
         onEvent(event);
         client.end('{"accepted":true}\n');
       } catch { client.end('{"accepted":false}\n'); }
