@@ -17,11 +17,12 @@ function eligible(status){
 
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const reviewerScope=saved=>digest([saved.url,saved.username,saved.feishu?.webhook]);
+const reviewVersion=(scope,item)=>digest([scope,item.projectId,item.iid,item.sha,item.target]);
 
 function createGitlabReviews({readConnection,openExternal,fetchImpl,settingsFile}){
   const rows=new Map();
   let busy=false,generation=0;
-  // 按账号和群机器人记住选择，仅落盘摘要，不保存姓名、飞书 ID 或连接凭据。
+  // 按账号和群机器人记住选择和已发送的 MR 版本，仅落盘摘要。
   let reviewerConfig,scope,preferences={};
   if(settingsFile&&fs.existsSync(settingsFile)){
     try{
@@ -29,6 +30,10 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl,settingsFile
       if(!data||typeof data!=='object'||Array.isArray(data)||!Object.values(data).every(Array.isArray))throw Error();
       preferences=data;
     }catch{} // 偏好损坏时沿用首次选择规则，不影响手动选人。
+  }
+  function writeSettings(next){
+    fs.writeFileSync(settingsFile+'.tmp',JSON.stringify(next),{mode:0o600});
+    fs.renameSync(settingsFile+'.tmp',settingsFile);
   }
   function saveReviewers(names){
     const saved=readConnection();
@@ -38,10 +43,7 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl,settingsFile
     const selected=contacts.filter(contact=>names.includes(contact.name));
     if(selected.length!==names.length)throw Error('审核人选择无效。');
     const next={...preferences,[scope]:selected.map(contact=>digest([scope,contact.id]))};
-    try{
-      fs.writeFileSync(settingsFile+'.tmp',JSON.stringify(next),{mode:0o600});
-      fs.renameSync(settingsFile+'.tmp',settingsFile);
-    }catch{throw Error('未能保存审核人选择，请重试。');}
+    try{writeSettings(next);}catch{throw Error('未能保存审核人选择，请重试。');}
     preferences=next;
     return true;
   }
@@ -84,9 +86,12 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl,settingsFile
         }
       }
       if(stamp!==generation)throw Error('GitLab 读取已取消。');
-      for(const item of items)rows.set(item.key,item);
       reviewerConfig=JSON.stringify(saved.feishu?.reviewers);
       scope=reviewerScope(saved);
+      for(const item of items){
+        if(item.mine)item.requested=preferences.sent?.includes(reviewVersion(scope,item))??false;
+        rows.set(item.key,item);
+      }
       let reviewers=[],selectedReviewers=[],noReviewer=false,reviewerError='';
       try{
         const contacts=reviewContacts(saved.feishu?.reviewers);
@@ -149,10 +154,10 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl,settingsFile
     try{
       const {saved}=current(keys[0]),items=keys.map(key=>current(key).item);
       if(items.some(item=>!item.mine))throw Error('只能请求审核自己发起的 MR。');
-      if(items.some(item=>item.requested))throw Error('请先核实群消息，刷新后再操作。');
+      if(items.some(item=>item.needsCheck))throw Error('请先核实群消息，刷新后再操作。');
       const bot=saved.feishu;
       if(!bot?.webhook||!bot.secret)throw Error('请在 [gitlab.feishu] 中配置 webhook 和 secret。');
-      if(reviewerConfig!==JSON.stringify(bot.reviewers))throw Error('审核人配置已变化，请刷新后重新选择。');
+      if(scope!==reviewerScope(saved)||reviewerConfig!==JSON.stringify(bot.reviewers))throw Error('审核人配置已变化，请刷新后重新选择。');
       const contacts=reviewContacts(bot.reviewers);
       const choice=await confirm(items,contacts.map(contact=>contact.name));
       if(!choice)return false;
@@ -176,9 +181,20 @@ function createGitlabReviews({readConnection,openExternal,fetchImpl,settingsFile
       if(latest.token!==saved.token||latest.feishu?.webhook!==bot.webhook||latest.feishu?.secret!==bot.secret||
         JSON.stringify(latest.feishu?.reviewers)!==JSON.stringify(bot.reviewers))
         throw Error('连接配置已变化，请刷新后重试。');
-      // 发送前消费选择，响应丢失时也不能直接重发。
+      const versions=items.map(item=>reviewVersion(scope,item));
+      try{await sendReview(bot,card,fetchImpl);}
+      catch(error){
+        for(const item of items)item.needsCheck=true;
+        throw error;
+      }
+      // 已发送仅用作展示。再次发送时更新记录顺序，同一版本只保留一条。
       for(const item of items)item.requested=true;
-      await sendReview(bot,card,fetchImpl);
+      const previous=(preferences.sent||[]).filter(version=>!versions.includes(version));
+      preferences.sent=[...previous,...versions].slice(-1000);
+      if(settingsFile){
+        try{writeSettings(preferences);}
+        catch{return {warning:'飞书卡片已发送，但发送记录未能保存，重启后请先核实群消息。'};}
+      }
       return true;
     }finally{busy=false;}
   }

@@ -343,11 +343,11 @@ test('own MR selection previews one or multiple requests and refresh clears sele
   f.get('to-gitlab').click();await tick();
   const send=f.get('gitlab-send');
   assert.ok(send.disabled);
-  const boxes=f.get('gitlab-list').children.map(row=>{
-    const box=row.children[1];assert.equal(box.type,'checkbox');
-    box.replaceWith=node=>row.children[1]=node;return box;
-  });
-  f.get('gitlab').querySelectorAll=()=>[send,...boxes];
+  const actions=()=>f.get('gitlab-list').children.map(row=>row.children[1].children);
+  const markers=()=>actions().map(([,sent])=>sent.textContent);
+  const boxes=actions().map(([box])=>box);
+  assert.deepEqual(markers(),['','']);
+  f.get('gitlab').querySelectorAll=()=>[send,...actions().map(([box])=>box)];
   boxes[0].checked=true;boxes[0].handlers.change();
   assert.equal(send.textContent,'请求审核（1）');
   await f.confirmation({operation:'gitlab-request',item:items.slice(0,1),token:'cancel'});
@@ -361,8 +361,24 @@ test('own MR selection previews one or multiple requests and refresh clears sele
   send.click();await tick();
   assert.deepEqual([...f.calls.find(c=>c.name==='gitlab-request').value],['k1','k2']);
   assert.ok(send.disabled);assert.match(f.get('gitlab-feedback').textContent,/1 张卡片，包含 2 条/);
+  assert.deepEqual(markers(),['已发送','已发送']);
+  assert.ok(boxes.every(box=>!box.checked&&!box.disabled));
+  boxes[0].checked=true;boxes[0].handlers.change();
+  assert.equal(send.disabled,false);
+  send.click();await tick();
+  assert.deepEqual([...f.calls.at(-1).value],['k1']);
+  assert.deepEqual(markers(),['已发送','已发送']);
+  f.set({items:items.map(item=>({...item,requested:true}))});
+  for(let i=0;i<2;i++){
+    f.get('gitlab-refresh').click();await tick();
+    assert.deepEqual(markers(),['已发送','已发送']);
+    assert.ok(actions().every(([box])=>box.type==='checkbox'&&!box.disabled&&!box.checked));
+    assert.ok(send.disabled);
+  }
+  f.set({items:[items[0],{...items[1],requested:true}]});
   f.get('gitlab-refresh').click();await tick();
-  const box=f.get('gitlab-list').children[0].children[1];
+  const box=actions()[1][0];
+  assert.deepEqual(markers(),['','已发送']);
   box.checked=true;box.handlers.change();assert.equal(send.disabled,false);
   f.get('gitlab-refresh').click();await tick();assert.ok(send.disabled);
 });
@@ -373,10 +389,11 @@ test('one pending list keeps other approvals visible when selecting my MRs',asyn
   f.get('to-gitlab').click();await tick();
   assert.equal(f.calls.at(-1).name,'gitlab-reviews');
   const [own,other]=f.get('gitlab-list').children;
-  assert.equal(own.children[1].type,'checkbox');
-  assert.ok(!own.children[1].checked&&f.get('gitlab-send').disabled);
+  const box=own.children[1].children[0];
+  assert.equal(box.type,'checkbox');
+  assert.ok(!box.checked&&f.get('gitlab-send').disabled);
   assert.equal(other.children[1].textContent,'审批通过');
-  own.children[1].checked=true;own.children[1].handlers.change();
+  box.checked=true;box.handlers.change();
   assert.equal(f.get('gitlab-send').disabled,false);
   assert.deepEqual(f.get('gitlab-list').children,[own,other]);
   assert.equal(f.get('gitlab-eligible'),undefined);
@@ -388,7 +405,7 @@ test('reviewer dropdown toggles multiple people and confirms in card order',asyn
   const reviewers=['甲','乙'];
   f.get('gitlab').hidden=true;f.set({items,reviewers});
   f.get('to-gitlab').click();await tick();
-  const box=f.get('gitlab-list').children[0].children[1];
+  const box=f.get('gitlab-list').children[0].children[1].children[0];
   box.checked=true;box.handlers.change();
   const options=f.get('reviewer-options'),send=f.get('gitlab-send');
   assert.ok(send.disabled);

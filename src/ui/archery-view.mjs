@@ -413,9 +413,14 @@ export function createArcheryView() {
     for(const control of controls)control.disabled=true;
     $('gitlab-feedback').textContent='';
     try{
-      if(await invoke('gitlab-request',[...selected.keys()])){
+      const result=await invoke('gitlab-request',[...selected.keys()]);
+      if(result){
         $('gitlab-feedback').textContent=`已向飞书群发送 1 张卡片，包含 ${selected.size} 条 MR。`;
-        for(const box of selected.values())box.replaceWith(reviewNode('span','mr-stats','已发送'));
+        if(result.warning)reviewError(Error(result.warning));
+        for(const {box,sent} of selected.values()){
+          box.checked=false;
+          sent.textContent='已发送';
+        }
         selected.clear();
       }
     }catch(error){reviewError(error);}
@@ -475,13 +480,17 @@ export function createArcheryView() {
       try{await invoke('gitlab-open',item.key);}catch(error){reviewError(error);}
     });
     if(item.mine){
+      const action=reviewNode('div','mr-request'),sent=reviewNode('span','mr-sent',item.requested?'已发送':'');
       const box=reviewNode('input','mr-select');
       box.type='checkbox';box.setAttribute('aria-label',`选择 ${item.project} !${item.iid} ${item.title}`);
+      sent.id='mr-sent-'+item.key;
+      box.setAttribute('aria-describedby',sent.id);
       box.addEventListener('change',()=>{
-        if(box.checked)selected.set(item.key,box);else selected.delete(item.key);
+        if(box.checked)selected.set(item.key,{box,sent});else selected.delete(item.key);
         updateSelection();
       });
-      row.append(button,box,detail);return row;
+      action.append(box,sent);
+      row.append(button,action,detail);return row;
     }
     approve.type='button';approve.className='primary';approve.textContent='审批通过';
     approve.addEventListener('click',async()=>{

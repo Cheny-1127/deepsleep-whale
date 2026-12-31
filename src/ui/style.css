@@ -390,6 +390,9 @@ button.archery-message:focus-visible{outline:2px solid var(--ui-accent);outline-
 .mr-row:has(.mr-select:checked){background:var(--ui-selected);color:var(--ui-accent)}
 #archery-gitlab-send{white-space:nowrap}
 .mr-row input.mr-select{justify-self:center;width:18px;height:18px;min-height:0;accent-color:var(--ui-accent);cursor:pointer}
+.mr-request{display:grid;justify-items:center;gap:2px}
+.mr-sent{font-size:12px;line-height:1.3;color:var(--ui-text-muted)}
+.mr-sent:empty{display:none}
 #archery-gitlab{container-type:inline-size;--mr-cols:minmax(0,1.4fr) minmax(0,2.4fr) minmax(0,1fr) minmax(76px,.85fr);--mr-action:84px}
 #archery-gitlab p:empty{display:none}
 .mr-heading,.mr-row{display:grid;grid-template-columns:var(--mr-cols) var(--mr-action);align-items:center;gap:0 12px;padding:0 10px}

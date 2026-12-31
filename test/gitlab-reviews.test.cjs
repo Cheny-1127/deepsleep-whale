@@ -76,7 +76,7 @@ test('a different authenticated GitLab user cannot load the configured review qu
   assert.equal(f.query,undefined);assert.equal(f.posts.length,0);
 });
 
-test('own requests send one card for the confirmed selection and block stale or duplicate sends',async()=>{
+test('own requests allow confirmed resends and reject stale rows or duplicate keys in one selection',async()=>{
   const saved={url:'https://example.test',username:'cy',token:'token',feishu:{webhook:'https://open.feishu.cn/open-apis/bot/v2/hook/fixture',secret:'fixture-secret'}};
   const items=[1,2,3].map(iid=>({...mr,iid,references:{full:'team/code!'+iid},author:{username:iid===3?'other':'cy'}}));
   const posts=[];
@@ -118,15 +118,72 @@ test('own requests send one card for the confirmed selection and block stale or 
     assert.equal(rows.length,2);assert.deepEqual(names,['甲','乙','丙']);
     return {reviewers:['甲','乙']};
   }),true);
-  await assert.rejects(api.requestReview(keys,()=>true),/核实/);
   assert.equal(posts.length,1);assert.equal(posts[0].raw,saved.feishu.webhook);
   const {card}=JSON.parse(posts[0].body);
   assert.deepEqual(posts[0].body.match(/<at id=.*?><\/at>/g),['<at id=ou_changed></at>','<at id=ou_second></at>']);
   assert.deepEqual(card.elements.flatMap(el=>el.actions||[]).map(button=>button.url),
     [1,2].map(iid=>`https://example.test/team/code/-/merge_requests/${iid}`));
-  keys=(await api.list(1)).items.map(item=>item.key);
   assert.equal(await api.requestReview(keys,()=>({reviewers:[]})),true);
   assert.doesNotMatch(posts[1].body,/<at |审核人：/);
+  for(const page of [1,2,1]){
+    const refreshed=await api.list(page);
+    assert.deepEqual(refreshed.items.map(item=>item.requested),[true,true]);
+  }
+  assert.equal(posts.length,2);
+  items[0].sha='b'.repeat(40);
+  const updated=await api.list(1);
+  assert.deepEqual(updated.items.map(item=>item.requested),[false,true]);
+  assert.equal(await api.requestReview(updated.items.map(item=>item.key),()=>({reviewers:['甲']})),true);
+  assert.equal(posts.length,3);
+});
+
+test('sent MR versions survive restart and reviewer changes, isolated by project, target and bot',async t=>{
+  const fs=require('node:fs'),path=require('node:path');
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'mr-sent-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'reviewers.json');
+  const bot={webhook:'https://open.feishu.cn/open-apis/bot/v2/hook/fixture',secret:'fixture-secret',reviewers:{甲:'ou_first'}};
+  const own={...mr,author:{username:'cy'}};
+  const first=fixture(file);first.saved.feishu=bot;first.listItems=[own];first.detail=own;
+  first.post=()=>Response.json({code:0});
+  const [row]=(await first.api.list()).items;
+  await first.api.requestReview([row.key],()=>({reviewers:['甲']}));
+  first.api.saveReviewers([]);
+  assert.doesNotMatch(fs.readFileSync(file,'utf8'),/fixture|https:|team|新功能|ou_first|a{40}/);
+  const next=fixture(file);next.saved.feishu=bot;
+  next.listItems=[own,{...own,project_id:10},{...own,target_branch:'uat'},{...own,iid:2}];
+  const result=await next.api.list();
+  assert.equal(result.noReviewer,true);
+  assert.deepEqual(result.items.map(item=>item.requested),[true,false,false,false]);
+  next.saved.feishu={...bot,webhook:bot.webhook+'2'};
+  await assert.rejects(next.api.requestReview([result.items[1].key],()=>true),/刷新/);
+  assert.equal((await next.api.list()).items[0].requested,false);
+  assert.equal(next.posts.length,0);
+});
+
+test('rejected and unconfirmed cards are not marked sent on refresh',async()=>{
+  const f=fixture();f.saved.feishu={webhook:'https://open.feishu.cn/open-apis/bot/v2/hook/fixture',secret:'fixture-secret'};
+  f.detail={...mr,author:{username:'cy'}};f.listItems=[f.detail];
+  for(const post of [()=>Response.json({code:1}),()=>{throw Error('offline');}]){
+    f.post=post;
+    const [row]=(await f.api.list()).items;
+    await assert.rejects(f.api.requestReview([row.key],()=>true),/拒绝|未知/);
+    await assert.rejects(f.api.requestReview([row.key],()=>true),/核实/);
+    assert.equal((await f.api.list()).items[0].requested,false);
+  }
+  assert.equal(f.posts.length,2);
+});
+
+test('a local write failure warns but keeps the sent marker for this session',async()=>{
+  const f=fixture(require('node:path').join(__filename,'reviewers.json'));
+  f.saved.feishu={webhook:'https://open.feishu.cn/open-apis/bot/v2/hook/fixture',secret:'fixture-secret'};
+  f.detail={...mr,author:{username:'cy'}};f.listItems=[f.detail];
+  f.post=()=>Response.json({code:0});
+  const [row]=(await f.api.list()).items;
+  assert.match((await f.api.requestReview([row.key],()=>true)).warning,/已发送.*未能保存/);
+  const [refreshed]=(await f.api.list()).items;
+  assert.equal(refreshed.requested,true);
+  assert.equal(f.posts.length,1);
 });
 
 test('mixed list separates owners from approvers even when GitLab permits self approval',async()=>{
