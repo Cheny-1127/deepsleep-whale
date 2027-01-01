@@ -4,11 +4,13 @@ const path=require('node:path');
 
 // 收纳入口使用独立的非激活面板；人物窗口真正隐藏，避免透明的大窗口继续挡住操作。
 function createPetStorage({getPet,protect,closeOverlays,onRestore,onChange,onContextMenu,onHide}) {
-  const narrow=34,long=64;
-  let tab,loading,stored=false,side='right',attention=false,original=null,lastDock=null,dragOrigin=null,sequence=0,stopping=false,observing=false;
+  // 书签按 34 × 64 的原稿放大 1.3 倍，原生窗口边界取整。
+  const narrow=44,long=83;
+  let tab,loading,stored=false,side='right',original=null,lastDock=null,dragOrigin=null,sequence=0,stopping=false,observing=false;
+  let counts={pending:0,working:0,completed:0,reminders:0,subscriptions:0};
   const live=win=>Boolean(win&&!win.isDestroyed());
   const from=(event,win)=>live(win)&&event.sender===win.webContents&&event.senderFrame===win.webContents.mainFrame;
-  const state=()=>({stored,side,attention});
+  const state=()=>({stored,side,counts,attention:Object.values(counts).some(Boolean)});
   function publish() {
     const data=state();
     for(const win of [getPet(),tab])if(live(win))win.webContents.send('pet-storage-state',data);
@@ -125,9 +127,15 @@ function createPetStorage({getPet,protect,closeOverlays,onRestore,onChange,onCon
   return {
     store,restore,hide,isStored:()=>stored,isVisible:()=>live(tab)&&tab.isVisible(),activeWindow:()=>stored?tab:getPet(),
     refresh(data) {
-      const next=Boolean(data.activity?.pending||data.activity?.unread||
-        (data.modules?.subscriptions!==false&&data.subscriptions?.unread)||data.planner?.active?.length);
-      if(next!==attention){attention=next;publish();}
+      // 与展开后的任务气泡使用相同口径，书签只接收数量。
+      const next={
+        pending:data.execution?.pendingCount??data.activity?.pending??0,
+        working:data.execution?.count??data.activity?.working??0,
+        completed:data.activity?.unread??0,
+        reminders:data.execution?.reminderCount??data.planner?.active?.length??0,
+        subscriptions:data.modules?.subscriptions===false?0:data.subscriptions?.unread??0
+      };
+      if(Object.keys(next).some(key=>next[key]!==counts[key])){counts=next;publish();}
     },
     stop() {
       stopping=true;hide();

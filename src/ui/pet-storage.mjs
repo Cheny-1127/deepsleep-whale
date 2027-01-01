@@ -1,11 +1,28 @@
 const tab=document.getElementById('pet-storage-tab');
+const attention=document.getElementById('attention');
+const categories=[
+  ['pending','待处理'],
+  ['working','执行中'],
+  ['completed','已完成未读'],
+  ['reminders','提醒'],
+  ['subscriptions','订阅未读']
+];
 let press=null,received=false;
 function render(data) {
   document.body.dataset.side=data.side;
   tab.classList.toggle('stored',data.stored);
-  document.getElementById('attention').hidden=!data.attention;
-  const hint=data.attention?'有待处理或未读消息。':'';
-  tab.title=hint+'点击恢复鲸鱼娘；拖动可沿屏幕四边停靠';
+  const {working,pending,completed,reminders,subscriptions}=data.counts;
+  // 待处理优先，若同时有未读结果，蓝光在红光之后半圈跟进。
+  tab.classList.toggle('working',working>0);
+  tab.classList.toggle('mixed',pending>0&&completed>0);
+  tab.dataset.rim=pending?'pending':completed?'completed':working?'working':'idle';
+  attention.toggleAttribute('hidden',tab.dataset.rim==='idle');
+  document.getElementById('reminders').toggleAttribute('hidden',!reminders);
+  document.getElementById('subscriptions').toggleAttribute('hidden',!subscriptions);
+  const active=categories.filter(([key])=>data.counts[key]>0);
+  const summary=active.map(([key,name])=>name+' '+data.counts[key]).join(' · ');
+  const hint=summary?summary+'。':'';
+  tab.title=hint+'点击恢复鲸鱼娘，拖动可沿屏幕四边停靠';
   tab.setAttribute('aria-label',hint+'恢复鲸鱼娘');
 }
 function finish(restore=false) {
